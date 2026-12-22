@@ -16,7 +16,7 @@ function guard() { if (location.hostname !== "affitalink-storage.localhost") thr
 export default function LinksWorkflowCheckPage() {
   const frame = useRef<HTMLIFrameElement>(null);
   const scenario = useRef("success");
-  const failChecks = useRef(false);
+  const failRowSave = useRef(false);
   const pendingReply = useRef<(() => void) | null>(null);
   const calls = useRef(0);
   const lastRequest = useRef<{ network: string; merchantIds: string[]; from: string; to: string } | null>(null);
@@ -83,7 +83,7 @@ export default function LinksWorkflowCheckPage() {
     };
     const put = child.IDBObjectStore.prototype.put;
     child.IDBObjectStore.prototype.put = function (this: IDBObjectStore, value, ...args) {
-      if (this.name === "coupons" && (scenario.current === "storage-failure" || failChecks.current)) throw new DOMException("Test storage failure", "QuotaExceededError");
+      if (this.name === "coupons" && (scenario.current === "storage-failure" || failRowSave.current)) throw new DOMException("Test storage failure", "QuotaExceededError");
       return put.call(this, value, ...args);
     };
     // Observe the actual download bytes without replacing the native download.
@@ -101,7 +101,7 @@ export default function LinksWorkflowCheckPage() {
   async function inspect() {
     const rows = await workspace.listBrowserCoupons();
     const runs = await workspace.listBrowserSyncRuns();
-    setSaved(JSON.stringify({ count: rows.length, checks: rows.filter((row) => row.checked).map(({ id, checkedAt }) => ({ id, checkedAt })), runs: runs.length, requests: calls.current, lastRequest: lastRequest.current, cjSelections: workspace.getBrowserConnector("cj")?.merchants.map(({ id, selected }) => ({ id, selected })) }));
+    setSaved(JSON.stringify({ count: rows.length, staged: rows.filter((row) => row.staged).map(({ id }) => id), runs: runs.length, requests: calls.current, lastRequest: lastRequest.current, cjSelections: workspace.getBrowserConnector("cj")?.merchants.map(({ id, selected }) => ({ id, selected })) }));
   }
   async function changeBehindPage() {
     const rows = await workspace.listBrowserCoupons();
@@ -127,7 +127,7 @@ export default function LinksWorkflowCheckPage() {
     <label>Response <select defaultValue="success" onChange={(event) => { scenario.current = event.target.value; }}>
       {["success", "empty", "partial", "first-failure", "failure", "storage-failure", "changed", "pages", "csv", "csv-errors", "delay"].map((value) => <option key={value}>{value}</option>)}
     </select></label>{" | "}
-    <label><input type="checkbox" onChange={(event) => { failChecks.current = event.target.checked; }} />Fail check save</label>{" | "}
+    <label><input type="checkbox" onChange={(event) => { failRowSave.current = event.target.checked; }} />Fail row save</label>{" | "}
     <button onClick={() => { scenario.current = "success"; pendingReply.current?.(); }}>Release request</button>{" | "}
     <button onClick={inspect}>Inspect saved data</button>{" | "}
     <button onClick={changeBehindPage}>Change stored terms</button>{" | "}

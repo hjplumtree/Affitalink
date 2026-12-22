@@ -7,29 +7,33 @@ import { useRouter } from "next/router";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Eye, EyeOff, Search } from "lucide-react";
 import { useAuth } from "../../components/AuthProvider";
-import Loading from "../../components/Loading";
+import NetworkMark from "../../components/NetworkMark";
 import { Cluster, PageHeader, PageShell, Panel, Stack } from "../../components/primitives";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { authFetch } from "../../lib/client/authFetch";
 import { getBrowserConnector, getSessionCredentials, removeBrowserConnector, saveBrowserConnector, saveSessionCredentials } from "../../lib/client/browserWorkspace";
-import { createEmptyCredentials, getNetwork } from "../../lib/networks";
+import { createEmptyCredentials, getNetwork, TEST_NETWORK } from "../../lib/networks";
 
 export default function NetworkSettingsPage() {
   const router = useRouter();
   const networkId = typeof router.query.site === "string" ? router.query.site : "";
-  const network = useMemo(() => getNetwork(networkId), [networkId]);
-  const { user, loading: authLoading, getAccessToken } = useAuth();
+  const test = networkId === TEST_NETWORK.id;
+  const scope = test ? "test" : "workspace";
+  const network = test ? TEST_NETWORK : getNetwork(networkId);
+  const auth = useAuth();
+  const user = test ? null : auth.user;
+  const authLoading = !test && auth.loading;
+  const { getAccessToken } = auth;
   const [credentials, setCredentials] = useState<Credentials>({});
   const [connector, setConnector] = useState<BrowserConnector | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [savingConnection, setSavingConnection] = useState<"connect" | "disconnect" | null>(null);
+  const loading = savingConnection !== null;
   const [loadingConnector, setLoadingConnector] = useState(true);
-  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [savingSelection, setSavingSelection] = useState(false);
-  const [selectionMessage, setSelectionMessage] = useState("");
   const [selectionError, setSelectionError] = useState("");
 
   useEffect(() => {
@@ -38,11 +42,11 @@ export default function NetworkSettingsPage() {
     async function loadConnector() {
       setLoadingConnector(true);
       setConnector(null);
-      setQuery(""); setError(""); setMessage(""); setSelectionError(""); setSelectionMessage("");
+      setQuery(""); setError(""); setSelectionError("");
       try {
-        setCredentials(getSessionCredentials(networkId) || createEmptyCredentials(networkId));
+        if (!test) setCredentials(getSessionCredentials(networkId) || createEmptyCredentials(networkId));
         if (!user) {
-          setConnector(getBrowserConnector(networkId));
+          setConnector(getBrowserConnector(networkId, scope));
           return;
         }
         const response = await authFetch(getAccessToken, `/api/connectors/${networkId}`);
@@ -54,16 +58,17 @@ export default function NetworkSettingsPage() {
     }
     loadConnector();
     return () => { current = false; };
-  }, [authLoading, getAccessToken, network, networkId, user]);
+  }, [authLoading, getAccessToken, network, networkId, scope, test, user]);
 
   async function connectNetwork(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loading || savingSelection) return;
     if (network?.fields.some((field) => !credentials[field.key]?.trim())) return setError("Fill in every field");
-    setLoading(true); setError(""); setMessage("");
+    setSavingConnection("connect"); setError("");
     try {
       const response = user
         ? await authFetch(getAccessToken, `/api/connectors/${networkId}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auth: credentials }) })
-        : await fetch(`/api/guest/connectors/${networkId}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auth: credentials }) });
+        : await fetch(`/api/guest/connectors/${networkId}/test${test ? "?test=1" : ""}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(test ? {} : { auth: credentials }) });
       const payload: ConnectorPayload = await response.json();
       if (!response.ok) throw new Error(payload.error?.message || "Connection failed");
       const previousSelections = new Map((connector?.merchants || []).map((merchant) => [merchant.id, merchant.selected]));
@@ -71,28 +76,26 @@ export default function NetworkSettingsPage() {
         network: networkId, status: "connected", lastTestedAt: new Date().toISOString(),
         merchants: (payload.merchants || []).map((merchant) => ({ ...merchant, selected: previousSelections.get(merchant.id) ?? merchant.selected ?? true })),
       };
-      if (!user) saveBrowserConnector(networkId, nextConnector);
-      saveSessionCredentials(networkId, credentials);
+      if (!user) saveBrowserConnector(networkId, nextConnector, scope);
+      if (!test) saveSessionCredentials(networkId, credentials);
       setConnector(nextConnector);
-      setMessage("Connected");
     } catch (nextError) { setError(errorDetails(nextError).message || "Connection failed"); }
-    finally { setLoading(false); }
+    finally { setSavingConnection(null); }
   }
 
   async function disconnectNetwork() {
-    if (!network || !window.confirm(`Disconnect ${network.name}?`)) return;
-    setLoading(true); setError(""); setMessage("");
+    if (loading || savingSelection || !network || !window.confirm(`Disconnect ${network.name}?`)) return;
+    setSavingConnection("disconnect"); setError("");
     try {
       if (user) {
         const response = await authFetch(getAccessToken, `/api/connectors/${networkId}`, { method: "DELETE" });
         const payload: ConnectorPayload = await response.json();
         if (!response.ok) throw new Error(payload.error?.message || "Could not disconnect network");
-      } else removeBrowserConnector(networkId);
+      } else removeBrowserConnector(networkId, scope);
       setConnector(null);
-      setCredentials(createEmptyCredentials(networkId));
-      setMessage("Disconnected");
-    } catch (nextError) { setError(errorDetails(nextError).message || ""); }
-    finally { setLoading(false); }
+      if (!test) setCredentials(createEmptyCredentials(networkId));
+    } catch (nextError) { setError(errorDetails(nextError).message || "Could not disconnect network"); }
+    finally { setSavingConnection(null); }
   }
 
   async function toggleAdvertiser(merchantId: string) {
@@ -100,14 +103,13 @@ export default function NetworkSettingsPage() {
     const previous = connector;
     const merchants = connector.merchants.map((merchant) => merchant.id === merchantId ? { ...merchant, selected: !merchant.selected } : merchant);
     setConnector({ ...connector, merchants });
-    setSavingSelection(true); setSelectionError(""); setSelectionMessage("");
+    setSavingSelection(true); setSelectionError("");
     try {
       if (user) {
         const response = await authFetch(getAccessToken, `/api/connectors/${networkId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ merchants }) });
         const payload: ConnectorPayload = await response.json();
         if (!response.ok) throw new Error(payload.error?.message || "Could not save selection");
-      } else saveBrowserConnector(networkId, { ...previous, merchants });
-      setSelectionMessage("Saved");
+      } else saveBrowserConnector(networkId, { ...previous, merchants }, scope);
     } catch (nextError) {
       setConnector(previous);
       setSelectionError(errorDetails(nextError).message || "Could not save selection");
@@ -125,7 +127,7 @@ export default function NetworkSettingsPage() {
   return (
     <PageShell className="max-w-3xl">
       <Link href="/networks" className="inline-flex items-center gap-2 text-sm font-medium"><ArrowLeft className="h-4 w-4" />Networks</Link>
-      <PageHeader title={network.name} action={connected ? <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-medium">Connected</span> : null} />
+      <PageHeader title={<span className="flex items-center gap-3"><NetworkMark network={network} />{network.name}</span>} action={connected ? <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-medium">Connected</span> : null} />
       {authLoading || loadingConnector ? <Panel><p role="status">Loading network…</p></Panel> : <>
         <Panel>
           <form onSubmit={connectNetwork}>
@@ -140,10 +142,10 @@ export default function NetworkSettingsPage() {
                 </div>
               ))}
               {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
-              {message ? <p role="status" className="text-sm">{message}</p> : null}
               <Cluster>
-                <Button type="submit" disabled={loading || savingSelection}>{connected ? "Reconnect" : "Connect"}</Button>
-                {connected ? <Button type="button" variant="outline" disabled={loading || savingSelection} onClick={disconnectNetwork}>Disconnect</Button> : null}
+                <Button type="submit" disabled={loading || savingSelection}>{savingConnection === "connect" ? "Connecting…" : connected ? "Reconnect" : "Connect"}</Button>
+                {connected ? <Button type="button" variant="outline" disabled={loading || savingSelection} onClick={disconnectNetwork}>{savingConnection === "disconnect" ? "Disconnecting…" : "Disconnect"}</Button> : null}
+                {test && connected ? <Link href={`/links?network=${TEST_NETWORK.id}`} className="text-sm font-medium underline underline-offset-4">View test links</Link> : null}
               </Cluster>
             </Stack>
           </form>
@@ -157,7 +159,7 @@ export default function NetworkSettingsPage() {
             <p className="text-sm">Get links from the advertisers you select.</p>
             <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" /><Input aria-label="Search advertisers" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search advertisers" className="pl-9" /></div>
             {selectionError ? <p role="alert" className="text-sm text-red-700">{selectionError}</p> : null}
-            {savingSelection || selectionMessage ? <p role="status" className="text-sm">{savingSelection ? "Saving…" : selectionMessage}</p> : null}
+            {savingSelection ? <p role="status" className="text-sm">Saving…</p> : null}
           </div>
           <div className="divide-y divide-border">
             {advertisers.map((advertiser) => <label key={advertiser.id} className="flex cursor-pointer items-center gap-3 px-5 py-4 hover:bg-muted/35">
@@ -168,7 +170,6 @@ export default function NetworkSettingsPage() {
           </div>
         </Panel> : null}
       </>}
-      <Loading loading={loading} />
     </PageShell>
   );
 }

@@ -7,7 +7,7 @@ import { getShellForPath } from "../lib/appShells.ts";
 import { connectAndFetchMerchants } from "../lib/server/connectors.ts";
 import { getOffers, runManualSync } from "../lib/server/syncEngine.ts";
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from "next";
-import type { BrowserConnector, Offer, SavedOffer, SyncRun } from "../lib/collectionTypes.ts";
+import type { BrowserConnector, Merchant, Offer, SavedOffer, SyncRun } from "../lib/collectionTypes.ts";
 import type { StoreClient } from "../lib/server/supabaseStore.ts";
 import { setRequestContextResolverForTests } from "../lib/server/requestAuth.ts";
 import { setSupabaseClientForTests } from "../lib/server/dataStore.ts";
@@ -32,6 +32,7 @@ type WorkflowPayload = {
   offer: SavedOffer;
   offers: SavedOffer[];
   coupons: Offer[];
+  merchants: Merchant[];
   syncRun: SyncRun;
   error: { type: string; message: string };
 };
@@ -85,6 +86,16 @@ test("workspace flow connects, selects, collects, checks, recollects and exports
 
   const offerHandler = accountOffers;
   const original = offers.payload.offers[0];
+  assert.equal(original.staged, false);
+  const staged = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: original.id, staged: true } });
+  assert.equal(staged.statusCode, 200);
+  assert.deepEqual(staged.payload.offer, { ...original, staged: true });
+  const malformedStage = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: original.id, staged: "true" } });
+  assert.equal(malformedStage.statusCode, 400);
+  setRequestContextResolverForTests(() => ({ user: { id: "other_user" }, workspaceId: "other_workspace" }));
+  const foreignStage = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: original.id, staged: false } });
+  assert.equal(foreignStage.statusCode, 404);
+  setRequestContextResolverForTests(() => ({ user: { id: "user_test" }, workspaceId: "workspace_test" }));
   const checked = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: original.id, checked: true, expected: benefitContent(original) } });
   assert.equal(checked.statusCode, 200);
   const again = await runHandler(syncAccount, { method: "POST", query: { network: "testnet" }, body: { from: "2020-01-01", to: "2035-01-01" } });
@@ -92,17 +103,22 @@ test("workspace flow connects, selects, collects, checks, recollects and exports
   const reloaded = await runHandler(offerHandler, { method: "GET", query: {} });
   assert.equal(reloaded.payload.offers.length, 1, "recollection must not duplicate the selected advertiser's offer");
   const saved = reloaded.payload.offers[0];
+  assert.equal(saved.staged, true);
   assert.equal(saved.checked, true);
   assert.equal(saved.checkedAt, checked.payload.offer.checkedAt);
   assert.deepEqual(saved.raw, original.raw);
   const csv = buildOfferCsv(reloaded.payload.offers);
   assert.equal(csv.exportedCount, 1);
   assert.deepEqual(csv.failures, []);
-  assert.ok(csv.csv.endsWith(`,"true","${saved.checkedAt}"`));
+  assert.ok(!csv.csv.includes('"checked"'));
+  const unstaged = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: saved.id, staged: false } });
+  assert.equal(unstaged.statusCode, 200);
+  assert.deepEqual(unstaged.payload.offer, { ...saved, staged: false });
   const unchecked = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: saved.id, checked: false, expected: benefitContent(saved) } });
   assert.equal(unchecked.statusCode, 200);
   const final = await runHandler(offerHandler, { method: "GET", query: {} });
-  assert.ok(buildOfferCsv(final.payload.offers).csv.endsWith(',"false",""'));
+  assert.equal(final.payload.offers[0].checked, false);
+  assert.equal(final.payload.offers[0].staged, false);
   assert.equal((await runHandler(listAccountConnectors, { method: "GET", query: {} })).payload.connectors[0].merchants.filter((merchant) => merchant.selected).length, 1);
 });
 
@@ -120,6 +136,38 @@ test("guest fetch returns coupons without writing a workspace", async () => {
   assert.equal(response.payload.syncRun.fetchedCount, 1);
   assert.deepEqual(response.payload.syncRun.partialFailures, []);
   assert.ok(response.payload.syncRun.excluded.length >= 0);
+});
+
+test("Test Network connects and collects selected fixtures without credentials or workspace writes", async (t) => {
+  const store = bootstrapStore();
+  const externalFetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Test Network must use fixtures");
+  });
+
+  const query = { network: "testnet", test: "1" };
+  const connection = await runHandler(testGuestConnector, { method: "POST", query, body: {} });
+  assert.equal(connection.statusCode, 200);
+  const merchant = connection.payload.merchants.find((candidate) => candidate.name === "24S");
+  assert.ok(merchant?.selected);
+
+  const collection = await runHandler(fetchGuestOffers, {
+    method: "POST", query, body: { merchantIds: [merchant.id], from: "2026-12-22", to: "2027-01-21" },
+  });
+  assert.equal(collection.statusCode, 200);
+  assert.equal(collection.payload.syncRun.status, "success");
+  assert.deepEqual(collection.payload.coupons.map((offer) => [offer.network, offer.merchantName]), [["testnet", "24S"]]);
+  assert.equal(new URL(collection.payload.coupons[0].destinationUrl).hostname, "example.com");
+
+  const account = await runHandler(testAccountConnector, { method: "POST", query, body: {} });
+  assert.equal(account.statusCode, 400);
+  const realNetwork = { network: "cj", test: "1" };
+  const realConnect = await runHandler(testGuestConnector, { method: "POST", query: realNetwork, body: {} });
+  assert.equal(realConnect.statusCode, 400);
+  const realCollection = await runHandler(fetchGuestOffers, { method: "POST", query: realNetwork, body: { merchantIds: ["unknown"] } });
+  assert.equal(realCollection.statusCode, 400);
+  assert.equal(externalFetch.mock.callCount(), 0);
+  assert.deepEqual(store.dump().connectors, []);
+  assert.deepEqual(store.dump().coupon_snapshots, []);
 });
 
 test("inherited object names are rejected as unsupported networks", async () => {

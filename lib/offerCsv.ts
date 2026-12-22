@@ -14,8 +14,6 @@ const OFFER_CSV_COLUMNS: CsvColumn[] = [
   { field: "startsAt", header: "startsAt", format: isoDate },
   { field: "endsAt", header: "endsAt", format: isoDate },
   { field: "destinationUrl", header: "destinationUrl" },
-  { field: "checked", header: "checked", format: booleanValue },
-  { field: "checkedAt", header: "checkedAt", format: isoDate },
 ];
 
 function isoDate(value: unknown) {
@@ -31,12 +29,6 @@ function isoDate(value: unknown) {
     throw new Error("Invalid date");
   }
   return date.toISOString();
-}
-
-function booleanValue(value: unknown) {
-  if (value == null || value === "") return "";
-  if (typeof value !== "boolean") throw new Error("Expected true or false");
-  return value;
 }
 
 function cellValue(value: unknown) {

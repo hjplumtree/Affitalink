@@ -9,7 +9,7 @@ select current_database() = 'affitalink_storage_test' as test_database \gset
 
 create role anon;
 create role authenticated;
-create role service_role;
+create role service_role bypassrls;
 create schema auth;
 create table auth.users (id uuid primary key);
 \ir ../supabase/migrations/20260921000000_initial_schema.sql
@@ -108,3 +108,10 @@ end;
 $$;
 \ir ../supabase/migrations/20261016010000_save_offer_checks.sql
 \ir offer-checks-postgres.sql
+\ir ../supabase/migrations/20261222000000_stage_offers.sql
+
+do $$
+begin
+  assert not exists (select 1 from public.coupon_snapshots where staged), 'existing links start in the Inbox';
+end;
+$$;

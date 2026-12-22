@@ -32,6 +32,11 @@ const CONNECTOR_FIELDS = {
   testnet: ["test_token_77777", "test_sid_77777"],
 };
 
+export function getTestNetworkCredentials(network: unknown): Credentials {
+  if (network !== "testnet") throw new ConnectorError("validation", "Test mode is only available for Test Network");
+  return Object.fromEntries(CONNECTOR_FIELDS.testnet.map((field) => [field, "77777"]));
+}
+
 type ConnectorNetwork = keyof typeof CONNECTOR_FIELDS;
 
 function requireSupportedNetwork(network: unknown): asserts network is ConnectorNetwork {
@@ -56,8 +61,7 @@ const TEST_OFFERS = [
     title: "Spring Sale",
     description: "Spring Sale: Up to 30% OFF select kids styles.",
     couponCode: "",
-    destinationUrl:
-      "https://click.linksynergy.com/fs-bin/click?id=F6WR5pfQj3Y&offerid=778432.10007473&type=3&subid=0",
+    destinationUrl: "https://example.com/?offer=saks-spring-sale",
     sourceUrl: "https://testnet.example/saks/spring-sale",
     startsAt: "",
     endsAt: "",
@@ -70,7 +74,7 @@ const TEST_OFFERS = [
     title: "Extra 40% Off Sale",
     description: "Use code EXTRA40 at checkout.",
     couponCode: "EXTRA40",
-    destinationUrl: "https://www.tkqlhce.com/click-7928723-15239843-1651827172000",
+    destinationUrl: "https://example.com/?offer=forever21-extra40",
     sourceUrl: "https://testnet.example/forever21/extra40",
     startsAt: "",
     endsAt: "",
@@ -83,8 +87,7 @@ const TEST_OFFERS = [
     title: "15% OFF ON YOUR FIRST PURCHASE",
     description: "24S first purchase offer.",
     couponCode: "15FIRST",
-    destinationUrl:
-      "https://click.linksynergy.com/fs-bin/click?id=F6WR5pfQj3Y&offerid=1104133.215&type=3&subid=0",
+    destinationUrl: "https://example.com/?offer=24s-first-order",
     sourceUrl: "https://testnet.example/24s/first-order",
     startsAt: "",
     endsAt: "",

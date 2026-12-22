@@ -2,7 +2,7 @@ import type { ApiResult, GuestCollectionBody } from "../../../../lib/apiTypes.ts
 import type { CollectionFailure, Offer, SyncRun } from "../../../../lib/collectionTypes.ts";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { errorDetails } from "../../../../lib/errorDetails.ts";
-import { ConnectorError } from "../../../../lib/server/connectors.ts";
+import { ConnectorError, getTestNetworkCredentials } from "../../../../lib/server/connectors.ts";
 import { createSyncRun, fetchNormalizedCoupons } from "../../../../lib/server/syncEngine.ts";
 import { offerFailure } from "../../../../lib/server/offerBatch.ts";
 
@@ -12,7 +12,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse<
   const fetchedAt = new Date().toISOString();
   try {
     const { auth, merchantIds, from, to } = (req.body || {}) as GuestCollectionBody;
-    const result = await fetchNormalizedCoupons(network, auth || {}, merchantIds || [], { from, to });
+    const credentials = req.query.test === "1" ? getTestNetworkCredentials(network) : auth || {};
+    const result = await fetchNormalizedCoupons(network, credentials, merchantIds || [], { from, to });
     return res.status(200).json({
       ok: true,
       coupons: result.coupons.map((coupon) => ({ ...coupon, id: coupon.logicalKey, fetchedAt })),

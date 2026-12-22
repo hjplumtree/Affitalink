@@ -8,6 +8,7 @@ export {
   replaceAdvertiserSelections,
   saveSyncResult,
   setOfferChecked,
+  setOfferStaged,
   setSupabaseClientForTests,
   upsertConnector,
 } from "./supabaseStore.ts";

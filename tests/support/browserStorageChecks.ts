@@ -121,25 +121,30 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   const beforeCheck = Date.now();
   const checked = await workspace.setBrowserCouponChecked({ ...input, checked: true });
   assert(checked.checked && checked.checkedAt && Date.parse(checked.checkedAt) >= beforeCheck, "Check records current local time");
+  assert(!checked.staged, "Existing reviewed links must start in the Inbox");
   assert(JSON.stringify({ ...checked, checked: unchecked.checked, checkedAt: unchecked.checkedAt }) === JSON.stringify(unchecked), "Only check fields change");
   passed.push("PASS: manual check/uncheck saves local time and only changes check fields");
 
-  await workspace.saveBrowserCoupons([{ ...coupon, terms: "Changed after load" }]);
+  await Promise.all([
+    workspace.setBrowserCouponStaged({ id: saved.id, staged: true }),
+    workspace.saveBrowserCoupons([{ ...coupon, terms: "Changed after load" }]),
+  ]);
   failed = false;
   try { await workspace.setBrowserCouponChecked({ ...input, checked: true }); }
   catch (error) { failed = errorDetails(error).statusCode === 409; }
   assert(failed, "Stale check must conflict");
   [saved] = await workspace.listBrowserCoupons();
   assert(!saved.checked && saved.checkedAt === null, "Stale check must not affect new content");
+  assert(saved.staged && saved.terms === "Changed after load", "Recollection and stage must both persist");
   saved = await workspace.setBrowserCouponChecked({ id: saved.id, checked: true, expected: benefitContent(saved) });
   await workspace.saveBrowserCoupons([{ ...saved, raw: { metadata: "only" } }]);
   assert((await workspace.listBrowserCoupons())[0].checkedAt === saved.checkedAt, "Recollection must keep the manually saved time");
   passed.push("PASS: stale checks are rejected; fresh checks and recollection retain the right time");
   const exported = buildOfferCsv(await workspace.listBrowserCoupons());
   assert(exported.exportedCount === 1 && exported.failures.length === 0, "Saved browser data must export");
-  assert(exported.csv.endsWith(`,"true","${saved.checkedAt}"`), "CSV must use the persisted check and timestamp");
+  assert(exported.csv.endsWith(`,"${saved.destinationUrl}"`) && !exported.csv.includes('"checked"'), "CSV includes offer fields only");
   assert(JSON.stringify((await workspace.listBrowserCoupons())[0].raw) === JSON.stringify({ metadata: "only" }), "Export must not change stored raw");
-  passed.push("PASS: saved browser data exports with its retained check/time, without changing raw");
+  passed.push("PASS: staging survives collection and the CSV exports offer fields without changing raw");
   sessionStorage.setItem(EXPECTED, JSON.stringify({ coupons: await workspace.listBrowserCoupons(), runs: await workspace.listBrowserSyncRuns() }));
   return passed.join("\n");
 }
@@ -151,7 +156,7 @@ export async function checkBrowserReload(workspace: BrowserWorkspace) {
   assert(expected, "Run checks before reloading");
   assert(JSON.stringify(await workspace.listBrowserCoupons()) === JSON.stringify(expected.coupons), "Reloaded links differ");
   assert(JSON.stringify(await workspace.listBrowserSyncRuns()) === JSON.stringify(expected.runs), "Reloaded history differs");
-  return "PASS: full reload preserves fields, raw data, check/time and failure/exclusion records";
+  return "PASS: full reload preserves fields, stage, raw data, and failure/exclusion records";
 }
 
 export async function cleanBrowserTestData() {

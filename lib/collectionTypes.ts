@@ -45,6 +45,7 @@ export type Offer = BenefitContent & {
 };
 
 export type SavedOffer = Offer & {
+  staged: boolean;
   checked: boolean;
   checkedAt: string | null;
   workspaceId?: string;
@@ -93,3 +94,4 @@ export type StoredConnector = BrowserConnector & {
 export type Connector = StoredConnector & { auth: Credentials | null };
 
 export type CheckInput = { id: string; checked: boolean; expected: BenefitContent };
+export type StageInput = { id: string; staged: boolean };

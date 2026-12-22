@@ -32,7 +32,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - name: Collect, check, reload, and download CSV in Chromium
+      - name: Verify regular and Test Network workflows in Chromium
         env:
           BROWSER_TEST_PORT: '7777'
         run: |
@@ -79,7 +79,7 @@ jobs:
         env:
           PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: psql -Xw -d affitalink_storage_test -f tests/storage-postgres.sql
-      - name: Verify overlapping collection and check writes
+      - name: Verify overlapping collection and offer updates
         env:
           PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: node --test tests/integration/postgres-concurrency.test.ts

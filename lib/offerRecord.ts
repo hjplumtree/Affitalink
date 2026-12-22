@@ -1,4 +1,4 @@
-import type { BenefitContent, CheckInput } from "./collectionTypes.ts";
+import type { BenefitContent, CheckInput, StageInput } from "./collectionTypes.ts";
 
 // These are the displayed benefit details a check applies to. Keep the SQL
 // comparison in save_sync_result aligned; collection metadata is not included.
@@ -7,13 +7,14 @@ const BENEFIT_FIELDS = [
   "couponCode", "destinationUrl", "startsAt", "endsAt",
 ] as const;
 
-function readOfferRecord<T extends { network: string; merchantId: string; logicalKey?: string; id?: string; sourceOfferId?: string; checked?: boolean; checkedAt?: string | null }>(offer: T) {
+function readOfferRecord<T extends { network: string; merchantId: string; logicalKey?: string; id?: string; sourceOfferId?: string; staged?: boolean; checked?: boolean; checkedAt?: string | null }>(offer: T) {
   const prefix = `${offer.network}:${offer.merchantId}:`;
   const key = offer.logicalKey || offer.id || "";
   const checked = offer.checked === true;
   return {
     ...offer,
     sourceOfferId: offer.sourceOfferId || (key.startsWith(prefix) ? key.slice(prefix.length) : ""),
+    staged: offer.staged === true,
     checked,
     checkedAt: checked ? offer.checkedAt || null : null,
   };
@@ -56,4 +57,14 @@ function validateCheckInput(input: unknown = {}): asserts input is CheckInput {
   }
 }
 
-export { benefitContent, checkError, readOfferRecord, sameBenefitContent, validateCheckInput };
+function hasStageInput(input: unknown): input is { id?: unknown; staged: unknown } {
+  return Boolean(input && typeof input === "object" && Object.hasOwn(input, "staged"));
+}
+
+function validateStageInput(input: unknown): asserts input is StageInput {
+  if (!hasStageInput(input) || typeof input.id !== "string" || !input.id.trim() || typeof input.staged !== "boolean") {
+    throw checkError(400, "A link ID and stage value are required");
+  }
+}
+
+export { benefitContent, checkError, hasStageInput, readOfferRecord, sameBenefitContent, validateCheckInput, validateStageInput };

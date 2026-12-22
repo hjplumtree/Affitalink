@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Merchant, SavedOffer, StoredConnector, SyncRun } from "../collectionTypes.ts";
 import { createClient } from "@supabase/supabase-js";
-import { checkError, readOfferRecord, validateCheckInput } from "../offerRecord.ts";
+import { checkError, readOfferRecord, validateCheckInput, validateStageInput } from "../offerRecord.ts";
 
 export type StoreClient = Pick<SupabaseClient, "from" | "rpc">;
 let client: SupabaseClient | undefined;
@@ -20,6 +20,7 @@ type SnapshotRow = {
   coupon_code: string; destination_url: string; source_url: string; starts_at: string | null; ends_at: string | null;
   terms: string; raw_json: string | SavedOffer["raw"]; status: string;
   last_seen_at: string | null; updated_at: string; created_at: string; checked: boolean; checked_at: string | null;
+  staged?: boolean;
 };
 
 type SyncRunRow = {
@@ -115,6 +116,7 @@ function mapSnapshotRow(row: SnapshotRow): SavedOffer {
     lastSeenAt: row.last_seen_at,
     updatedAt: row.updated_at,
     createdAt: row.created_at,
+    staged: row.staged,
     checked: row.checked,
     checkedAt: row.checked_at,
   });
@@ -311,6 +313,19 @@ async function setOfferChecked(workspaceId: string, input: unknown) {
   return mapSnapshotRow(saved);
 }
 
+async function setOfferStaged(workspaceId: string, input: unknown) {
+  validateStageInput(input);
+  const result = await getClient().from("coupon_snapshots")
+    .update({ staged: input.staged })
+    .eq("workspace_id", workspaceId)
+    .eq("id", input.id)
+    .select("*")
+    .maybeSingle();
+  assertNoError(result, "Could not update link stage");
+  if (!result.data) throw checkError(404, "This link is no longer available");
+  return mapSnapshotRow(result.data);
+}
+
 export {
   findConnectorByNetwork,
   listConnectors,
@@ -319,6 +334,7 @@ export {
   replaceAdvertiserSelections,
   saveSyncResult,
   setOfferChecked,
+  setOfferStaged,
   setSupabaseClientForTests,
   upsertConnector,
 };

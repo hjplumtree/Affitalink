@@ -31,12 +31,12 @@ const offer = {
   raw: { title: "Do not remap", terms: "Must not fill the empty terms" },
 };
 
-test("default CSV has exactly 11 columns, one link, saved values and UTC dates", () => {
+test("default CSV has exactly nine offer columns, one link, and UTC dates", () => {
   const before = structuredClone(offer);
   const result = buildOfferCsv([offer]);
   const rows = parseCsv(result.csv);
-  assert.deepEqual(rows[0], ["network", "merchantName", "title", "description", "terms", "couponCode", "startsAt", "endsAt", "destinationUrl", "checked", "checkedAt"]);
-  assert.deepEqual(rows[1], ["cj", "상점", 'Sale, "특가"', "First\r\nSecond\nThird", "", "Save-000", "2026-10-01T00:00:00.000Z", "", offer.destinationUrl, "false", ""]);
+  assert.deepEqual(rows[0], ["network", "merchantName", "title", "description", "terms", "couponCode", "startsAt", "endsAt", "destinationUrl"]);
+  assert.deepEqual(rows[1], ["cj", "상점", 'Sale, "특가"', "First\r\nSecond\nThird", "", "Save-000", "2026-10-01T00:00:00.000Z", "", offer.destinationUrl]);
   assert.equal(result.exportedCount, 1);
   assert.deepEqual(result.failures, []);
   assert.deepEqual(offer, before);
@@ -63,12 +63,12 @@ test("column config selects, reorders, renames and formats without changing save
   assert.deepEqual(rows[0], config.map((column) => column.header));
   assert.deepEqual(rows[1], ['["second","first"]', "No", row.title]);
   assert.deepEqual(row, before);
-  assert.equal(OFFER_CSV_COLUMNS.length, 11);
+  assert.equal(OFFER_CSV_COLUMNS.length, 9);
 });
 
-test("checked and its timestamp export together with an explicit UTC zone", () => {
-  const rows = parseCsv(buildOfferCsv([{ ...offer, checked: true, checkedAt: "2026-10-17T03:12:34.567-04:00" }]).csv);
-  assert.deepEqual(rows[1].slice(9), ["true", "2026-10-17T07:12:34.567Z"]);
+test("the default CSV excludes stage and legacy review metadata", () => {
+  const selected = { ...offer, staged: true, checked: true, checkedAt: "2026-10-17T03:12:34.567-04:00" };
+  assert.equal(buildOfferCsv([selected]).csv, buildOfferCsv([offer]).csv);
 });
 
 test("invalid dates are excluded without timezone guesses or calendar rollover", () => {
@@ -86,15 +86,15 @@ test("bad values cannot silently become object strings, null list entries or par
   const invalid = [{ nested: "value" }, NaN, Infinity, [false, undefined], [NaN], [{ nested: 0 }]];
   const input: object[] = invalid.map((terms) => ({ ...offer, terms }));
   input.splice(2, 0, offer);
-  input.push({ ...offer, checked: "false" });
+  input.push({ ...offer, destinationUrl: { href: offer.destinationUrl } });
   const result = buildOfferCsv(input);
   assert.equal(result.exportedCount, 1);
   assert.equal(input.length, result.exportedCount + result.failures.length);
   const rows = parseCsv(result.csv);
   assert.equal(rows.length, 2);
-  assert.ok(rows.every((row) => row.length === 11));
-  assert.equal(result.failures.at(-1)?.field, "checked");
-  assert.equal(result.failures.at(-1)?.reason, "Expected true or false");
+  assert.ok(rows.every((row) => row.length === 9));
+  assert.equal(result.failures.at(-1)?.field, "destinationUrl");
+  assert.equal(result.failures.at(-1)?.reason, "Unsupported value");
 });
 
 test("formatter errors exclude only their row; zero output and empty input remain explicit", () => {

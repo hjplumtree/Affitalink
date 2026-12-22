@@ -2,8 +2,9 @@ import type { ApiResult } from "../../../lib/apiTypes.ts";
 import type { SavedOffer } from "../../../lib/collectionTypes.ts";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { errorDetails } from "../../../lib/errorDetails.ts";
+import { hasStageInput } from "../../../lib/offerRecord.ts";
 import { getOffers } from "../../../lib/server/syncEngine.ts";
-import { setOfferChecked } from "../../../lib/server/dataStore.ts";
+import { setOfferChecked, setOfferStaged } from "../../../lib/server/dataStore.ts";
 import { resolveRequestContext } from "../../../lib/server/requestAuth.ts";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse<ApiResult<{ offers: SavedOffer[] } | { offer: SavedOffer }>>) {
@@ -15,7 +16,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse<
     const { network, status } = req.query;
     const workspaceId = (await resolveRequestContext(req)).workspaceId;
     if (req.method === "PATCH") {
-      return res.status(200).json({ ok: true, offer: await setOfferChecked(workspaceId, req.body || {}) });
+      const offer = hasStageInput(req.body)
+        ? await setOfferStaged(workspaceId, req.body)
+        : await setOfferChecked(workspaceId, req.body || {});
+      return res.status(200).json({ ok: true, offer });
     }
     return res.status(200).json({
       ok: true,
