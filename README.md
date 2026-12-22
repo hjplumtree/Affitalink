@@ -135,12 +135,21 @@ pnpm audit --prod
 pnpm audit
 ```
 
+GitHub Actions runs lint, type checking, the Node tests, and a production build
+on pull requests and pushes to `main`. It also runs the database checks against
+a disposable PostgreSQL 16 instance and the Links workflow in headless Chromium.
+The browser test uses sample responses and reads the downloaded CSV file.
+
 Storage integration checks:
 
 - `tests/storage-postgres.sql` applies the migrations and tests actual SQL in a
   **new, disposable** database named `affitalink_storage_test`. Run it with
   `psql -d affitalink_storage_test -f tests/storage-postgres.sql` on a test PostgreSQL
   instance. It creates test roles and an `auth.users` stub; never use the app database.
+  Using the same `PGHOST`, `PGPORT`, and `PGUSER`, run
+  `node --test tests/integration/postgres-concurrency.test.ts` to check both
+  orders of overlapping collection and check writes. The test observes the
+  second session waiting on the first before allowing it to finish.
 - For real IndexedDB checks, temporarily create `pages/__storage-check.tsx` containing
   `export { default } from "../tests/support/StorageCheckPage";`. With the dev server
   running, open `http://affitalink-storage.localhost:7777/__storage-check`, run the
@@ -158,6 +167,10 @@ Storage integration checks:
   results as well as the downloaded file. **Open CJ settings** also tests reconnecting
   with reordered advertisers; **Inspect saved data** shows saved selections and the
   advertiser IDs/date range sent by the next collection, without credentials.
+  With this temporary entry and the dev server running, execute
+  `node tests/integration/browser-workflow.ts` for the automated check. Set
+  `CHROME_BIN` to the Chrome executable if it differs from `google-chrome`, and
+  `BROWSER_TEST_PORT` if the dev server uses a port other than `7777`.
 
 ## Vercel deployment
 

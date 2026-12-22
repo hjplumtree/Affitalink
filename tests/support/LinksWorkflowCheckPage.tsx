@@ -1,7 +1,7 @@
 import { errorDetails } from "../../lib/errorDetails";
 // Temporary entry for the real Links page with fake network replies, on an
 // isolated origin. No network credentials or external requests are used.
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as workspace from "../../lib/client/browserWorkspace";
 
 const MARKER = "affitalink.links-test";
@@ -21,11 +21,14 @@ export default function LinksWorkflowCheckPage() {
   const calls = useRef(0);
   const lastRequest = useRef<{ network: string; merchantIds: string[]; from: string; to: string } | null>(null);
   const [ready, setReady] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const [framePath, setFramePath] = useState("/links");
   const [status, setStatus] = useState("Test data only");
   const [saved, setSaved] = useState("");
   const [csv, setCsv] = useState("");
   const [downloads, setDownloads] = useState(0);
+
+  useEffect(() => setMounted(true), []);
 
   async function prepare() {
     guard();
@@ -120,7 +123,7 @@ export default function LinksWorkflowCheckPage() {
   }
   return <main>
     <h1>Workflow checks</h1>
-    <button onClick={() => prepare().catch((error) => setStatus(errorDetails(error).message || ""))}>Prepare test</button>{" | "}
+    <button disabled={!mounted} onClick={() => prepare().catch((error) => setStatus(errorDetails(error).message || ""))}>Prepare test</button>{" | "}
     <label>Response <select defaultValue="success" onChange={(event) => { scenario.current = event.target.value; }}>
       {["success", "empty", "partial", "first-failure", "failure", "storage-failure", "changed", "pages", "csv", "csv-errors", "delay"].map((value) => <option key={value}>{value}</option>)}
     </select></label>{" | "}

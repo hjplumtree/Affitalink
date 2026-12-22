@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  application:
+    name: TypeScript, tests, build, and browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned pnpm and dependencies
+        run: |
+          npm install --global "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: Collect, check, reload, and download CSV in Chromium
+        env:
+          BROWSER_TEST_PORT: '7777'
+        run: |
+          fixture=pages/__links-check.tsx
+          test ! -e "$fixture"
+          printf '%s\n' 'export { default } from "../tests/support/LinksWorkflowCheckPage";' > "$fixture"
+          node node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port "$BROWSER_TEST_PORT" > "$RUNNER_TEMP/affitalink-next.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; rm -f "$fixture"' EXIT
+          if ! node tests/integration/browser-workflow.ts; then
+            cat "$RUNNER_TEMP/affitalink-next.log"
+            exit 1
+          fi
+
+  postgres:
+    name: PostgreSQL migrations and concurrent writes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: affitalink_storage_test
+          POSTGRES_PASSWORD: affitalink-ci-test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d affitalink_storage_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: ${{ job.services.postgres.ports[5432] }}
+      PGUSER: postgres
+      PGPASSWORD: affitalink-ci-test
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Apply migrations and verify storage
+        run: psql -Xw -d affitalink_storage_test -f tests/storage-postgres.sql
+      - name: Verify overlapping collection and check writes
+        run: node --test tests/integration/postgres-concurrency.test.ts
