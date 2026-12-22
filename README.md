@@ -5,9 +5,10 @@ Affitalink is a small dashboard for collecting sale and discount links from affi
 ## Try Test Network
 
 Open **Networks**, select **Test Network**, and connect without an account or
-API key. Choose advertisers, then select **Test Network** in the **Links**
-network filter to collect, stage, and export the test offers. Test records are
-stored separately in the browser and downloaded as `affitalink-test-links-*.csv`.
+API key and choose advertisers. **All networks** includes every connected
+network, including Test Network. The **Test Network** filter shows its offers
+on their own. Test records stay in a separate browser database, and CSV export
+uses the same active network and advertiser filters for every offer.
 
 ## Product flow
 
@@ -19,6 +20,9 @@ stored separately in the browser and downloaded as `affitalink-test-links-*.csv`
 
 Get links reports incomplete or failed collection. Staged links use the latest
 collected offer details and keep their place after recollection or reload.
+Disconnecting a network or deselecting an advertiser hides its links in both
+Inbox and Staged. The saved links and their stage remain available when the
+network and advertiser are active again. Dashboard counts use the same scope.
 
 An account is optional. Guest credentials live only in the current tab. Guest advertiser choices live in `localStorage`. Guest coupons live in IndexedDB. Signed-in users save encrypted credentials, selections, and coupons to their Supabase workspace.
 
@@ -143,8 +147,8 @@ pnpm audit
 GitHub Actions runs lint, type checking, the Node tests, and a production build
 on pull requests and pushes to `main`. It also runs the database checks against
 a disposable PostgreSQL 16 instance and runs the Links workflow in headless
-Chromium. The browser test verifies separate downloads for regular links and
-Test Network.
+Chromium. The browser test verifies dashboard counts, filtered CSV downloads,
+and visibility after changing advertiser selections or network connections.
 
 Storage integration checks:
 

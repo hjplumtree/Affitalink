@@ -109,12 +109,20 @@ try {
 
   async function waitForOffers(action: "Stage" | "Unstage", expected: string[], doc = "document") {
     await waitFor(`${action} offers ${expected.join(", ")}`, () => tab.evaluate<boolean>(
-      `JSON.stringify(Array.from(${doc}?.querySelectorAll('tbody button[aria-label]') || []).map(button => button.getAttribute("aria-label")).sort()) === ${JSON.stringify(JSON.stringify(expected.map((title) => `${action}: ${title}`).sort()))}`,
+      `JSON.stringify(Array.from(${doc}?.querySelectorAll('tbody button[aria-label^="Stage: "], tbody button[aria-label^="Unstage: "]') || []).map(button => button.getAttribute("aria-label")).sort()) === ${JSON.stringify(JSON.stringify(expected.map((title) => `${action}: ${title}`).sort()))}`,
     ));
   }
 
+  function selectByLabel(label: string, doc = "document") {
+    return `Array.from(${doc}?.querySelectorAll("label") || []).find(label => label.firstChild?.textContent.trim() === ${JSON.stringify(label)})?.querySelector("select")`;
+  }
+
+  function optionValues(label: string) {
+    return tab.evaluate<string[]>(`Array.from(${selectByLabel(label)}?.options || [], option => option.value)`);
+  }
+
   async function selectOption(label: string, value: string, doc = "document") {
-    const filter = `Array.from(${doc}?.querySelectorAll("label") || []).find(label => label.firstChild?.textContent.trim() === ${JSON.stringify(label)})?.querySelector("select")`;
+    const filter = selectByLabel(label, doc);
     await waitFor(`the ${label} option ${value}`, () => tab.evaluate<boolean>(
       `Array.from(${filter}?.options || []).some(option => option.value === ${JSON.stringify(value)})`,
     ));
@@ -125,8 +133,8 @@ try {
     })()`);
   }
 
-  async function downloadCsv(testNetwork = false, doc = "document") {
-    const prefix = testNetwork ? "affitalink-test-links-" : "affitalink-links-";
+  async function downloadCsv(doc = "document") {
+    const prefix = "affitalink-links-";
     // Chromium may overwrite an earlier download that used the same filename.
     for (const file of await readdir(downloads)) {
       if (file.startsWith(prefix) && file.endsWith(".csv")) await rm(join(downloads, file));
@@ -149,6 +157,14 @@ try {
     ));
   }
 
+  async function waitForDashboard(networks: number, advertisers: number, offers: number) {
+    await waitForHeading("Dashboard");
+    const expected = JSON.stringify([[String(networks), "Connected networks"], [String(advertisers), "Selected advertisers"], [String(offers), "Links"]]);
+    await waitFor(`dashboard counts ${expected}`, () => tab.evaluate<boolean>(
+      `JSON.stringify(Array.from(document.querySelectorAll("main section a"), link => Array.from(link.querySelectorAll("p"), value => value.textContent))) === ${JSON.stringify(expected)}`,
+    ));
+  }
+
   async function setAdvertiser(name: string, checked: boolean) {
     const input = `Array.from(document.querySelectorAll("label")).find(label => label.textContent.trim() === ${JSON.stringify(name)})?.querySelector('input[type="checkbox"]')`;
     await waitFor(`the ${name} choice`, () => tab.evaluate<boolean>(`Boolean(${input} && !${input}.disabled)`));
@@ -159,7 +175,7 @@ try {
   }
 
   await openLink("/");
-  await waitForHeading("Dashboard");
+  await waitForDashboard(0, 0, 0);
   assert.equal(await tab.evaluate(`Boolean(document.querySelector('main a[href="/networks"]')?.textContent.includes("Connect network"))`), true);
   assert.equal(await tab.evaluate(`document.querySelector("main header").textContent.includes("Connect network")`), false);
   await tab.send("Page.navigate", { url: fixtureUrl });
@@ -177,12 +193,48 @@ try {
   await waitForOffers("Stage", [cjOffer], links);
   assert.equal(await tab.evaluate(`Boolean(${button("Export CSV", links)})`), false);
   assert.equal(await tab.evaluate(`Boolean(${links}?.querySelector('tbody input[type="checkbox"]'))`), false);
+  const headers = await tab.evaluate<string[]>(`Array.from(${links}.querySelectorAll("thead th"), cell => cell.textContent.trim())`);
+  assert.deepEqual(headers, ["Link", "Advertiser", "Description", "Code", "Active dates", "Action"]);
+
+  const openOffer = `${links}.querySelector('tbody a[aria-label="Open link: CJ offer 1"]')`;
+  assert.equal(await tab.evaluate(`${openOffer}?.href`), "https://example.com/");
+  assert.equal(await tab.evaluate(`${openOffer}?.target`), "_blank");
+  await tab.evaluate(`(() => {
+    const clipboard = ${frame}.contentWindow.navigator.clipboard;
+    clipboard.writeText = async (url) => { window.copiedOfferUrl = url; };
+  })()`);
+  await click("Copy link: CJ offer 1", links);
+  await waitFor("the copied offer URL and confirmation", () => tab.evaluate<boolean>(
+    `window.copiedOfferUrl === "https://example.com/" && ${links}.querySelector('tbody [role="status"]')?.textContent === "Link copied"`,
+  ));
+  await tab.evaluate(`${frame}.contentWindow.navigator.clipboard.writeText = async () => { throw new Error("Clipboard unavailable"); }`);
+  await click("Copy link: CJ offer 1", links);
+  await waitFor("copy failure feedback", () => tab.evaluate<boolean>(
+    `${links}.querySelector('tbody [role="alert"]')?.textContent === "Could not copy link."`,
+  ));
+  await tab.evaluate(`delete ${frame}.contentWindow.navigator.clipboard.writeText`);
+
+  await tab.send("Emulation.setDeviceMetricsOverride", { width: 500, height: 900, deviceScaleFactor: 1, mobile: false });
+  const pinned = await tab.evaluate<{ overflow: number; scrolled: number; before: number[]; after: number[] }>(`(() => {
+    const table = ${links}.querySelector("table");
+    const scroll = table.parentElement;
+    const action = [table.querySelector("thead th:last-child"), table.querySelector("tbody td:last-child")];
+    const edgeOffsets = () => action.map(cell => scroll.getBoundingClientRect().right - cell.getBoundingClientRect().right);
+    const before = edgeOffsets();
+    const overflow = scroll.scrollWidth - scroll.clientWidth;
+    scroll.scrollLeft = overflow;
+    return { overflow, scrolled: scroll.scrollLeft, before, after: edgeOffsets() };
+  })()`);
+  assert.ok(pinned.overflow > 0 && pinned.scrolled === pinned.overflow, "The narrow table must scroll horizontally");
+  assert.ok([...pinned.before, ...pinned.after].every((offset) => Math.abs(offset) <= 1), "Action header and cell stay at the right edge");
+  await tab.send("Emulation.clearDeviceMetricsOverride");
+  console.log("PASS: link controls, clipboard feedback, and pinned Action column on a narrow viewport");
 
   const failSave = `Array.from(document.querySelectorAll("label")).find(label => label.textContent.trim() === "Fail row save")?.querySelector("input")`;
   await tab.evaluate(`${failSave}.click()`);
   await clickControl(offerAction("Stage", cjOffer, links), "the CJ Stage button");
   await waitFor("the stage error on the offer row", () => tab.evaluate<boolean>(
-    `${links}?.querySelector("tbody [role=alert]")?.textContent.includes("Could not stage this link.")`,
+    `${links}?.querySelector("tbody td:last-child [role=alert]")?.textContent.includes("Could not stage this link.")`,
   ));
   await tab.evaluate(`${failSave}.click()`);
   await clickControl(offerAction("Stage", cjOffer, links), "retrying the stage");
@@ -205,7 +257,7 @@ try {
   ));
   await click("Staged", links);
   await waitForOffers("Unstage", [cjOffer], links);
-  const csv = await downloadCsv(false, links);
+  const csv = await downloadCsv(links);
   const [header, row, ...extra] = csv.split("\r\n");
   assert.match(header, /"destinationUrl"$/);
   assert.match(row, /^"cj","Sample Shop","CJ offer 1",/);
@@ -261,6 +313,10 @@ try {
   await openLink("/networks");
   await openLink("/networks/testnet");
   for (const name of ["24S", "Forever 21", "Saks Fifth Avenue"]) await setAdvertiser(name, true);
+  await openLink("/");
+  await waitForDashboard(3, 5, 2);
+  await openLink("/networks");
+  await openLink("/networks/testnet");
   await openLink("/links?network=testnet");
   await click("Get links");
   const firstTestOffer = "15% OFF ON YOUR FIRST PURCHASE";
@@ -281,7 +337,7 @@ try {
   await selectOption("Advertiser", "Forever 21");
   await waitForOffers("Unstage", [secondTestOffer]);
 
-  const testCsv = await downloadCsv(true);
+  const testCsv = await downloadCsv();
   const [testHeader, testRow, ...testExtra] = testCsv.split("\r\n");
   assert.equal(testHeader, header);
   assert.match(testRow, /^"testnet","Forever 21","Extra 40% Off Sale",/);
@@ -302,16 +358,123 @@ try {
   assert.equal(await tab.evaluate(`document.body.innerText.includes("15% OFF ON YOUR FIRST PURCHASE")`), false);
   await openLink("/links");
   await click("Staged");
-  await waitForOffers("Unstage", [cjOffer]);
+  await waitForOffers("Unstage", [cjOffer, firstTestOffer]);
   assert.equal(await tab.evaluate(`localStorage.getItem("affitalink.browser.workspace.v1")`), liveSettings);
   assert.equal(await tab.evaluate(`sessionStorage.getItem("affitalink.session.credentials.v1")`), liveCredentials);
-  assert.equal(await downloadCsv(), csv);
-  await selectOption("Network", "testnet");
-  await waitFor("the Test Network scope in Links", () => tab.evaluate<boolean>(
-    `location.search === "?network=testnet" && document.querySelector('button[aria-label="Staged"]')?.getAttribute("aria-pressed") === "true"`,
-  ));
+  const allOptions = await optionValues("Network");
+  assert.deepEqual(allOptions, ["all", "cj", "rakuten", "testnet"]);
+  assert.deepEqual(await optionValues("Advertiser"), ["", "24S", "Sample Shop"]);
+  const [mixedHeader, ...mixedRows] = (await downloadCsv()).split("\r\n");
+  assert.equal(mixedHeader, header);
+  assert.equal(mixedRows.length, 2);
+  assert.ok(mixedRows.includes(row));
+  const testOfferRow = mixedRows.find((line) => line.startsWith('"testnet","24S",'));
+  assert.ok(testOfferRow);
+
+  await selectOption("Advertiser", "24S");
   await waitForOffers("Unstage", [firstTestOffer]);
-  console.log("PASS: provider logos, connection order, Test Network isolation, staging, filtered CSV, and unstaging");
+  assert.equal(await downloadCsv(), [header, testOfferRow].join("\r\n"));
+  await selectOption("Advertiser", "");
+  await selectOption("Network", "testnet");
+  await waitForOffers("Unstage", [firstTestOffer]);
+  assert.deepEqual(await optionValues("Network"), allOptions);
+  assert.deepEqual(await optionValues("Advertiser"), ["", "24S"]);
+
+  await selectOption("Network", "all");
+  await waitForOffers("Unstage", [cjOffer, firstTestOffer]);
+  await click("Inbox");
+  await waitForOffers("Stage", ["RAKUTEN offer 1", secondTestOffer, "Spring Sale"]);
+
+  await selectOption("Network", "testnet");
+  await waitForOffers("Stage", [secondTestOffer, "Spring Sale"]);
+  await selectOption("Network", "cj");
+  await waitFor("CJ selected directly from Test Network", () => tab.evaluate<boolean>(
+    `location.search === "" && ${selectByLabel("Network")}?.value === "cj"`,
+  ));
+  await click("Staged");
+  await waitForOffers("Unstage", [cjOffer]);
+  assert.deepEqual(await optionValues("Advertiser"), ["", "Sample Shop"]);
+
+  // CJ and Rakuten share an advertiser ID in this fixture. The selection applies per network.
+  await openLink("/networks");
+  await openLink("/networks/cj");
+  await setAdvertiser("Sample Shop", false);
+  await openLink("/links");
+  await waitForOffers("Stage", ["RAKUTEN offer 1", secondTestOffer, "Spring Sale"]);
+  await click("Staged");
+  await waitForOffers("Unstage", [firstTestOffer]);
+  assert.deepEqual(await optionValues("Advertiser"), ["", "24S"]);
+  assert.equal(await downloadCsv(), [header, testOfferRow].join("\r\n"));
+  await openLink("/networks");
+  await openLink("/networks/cj");
+  await setAdvertiser("Sample Shop", true);
+  await openLink("/networks");
+  await openLink("/networks/testnet");
+  await setAdvertiser("24S", false);
+  await setAdvertiser("Forever 21", false);
+  await openLink("/");
+  await waitForDashboard(3, 3, 3);
+  await openLink("/links");
+  await waitForOffers("Stage", ["RAKUTEN offer 1", "Spring Sale"]);
+  assert.deepEqual(await optionValues("Advertiser"), ["", "Saks Fifth Avenue", "Sample Shop"]);
+  await click("Staged");
+  await waitForOffers("Unstage", [cjOffer]);
+  assert.equal(await downloadCsv(), csv);
+
+  await openLink("/networks");
+  await openLink("/networks/testnet");
+  await tab.send("Page.enable");
+  await waitFor("the Disconnect button", () => tab.evaluate<boolean>(`Boolean(${button("Disconnect")} && !${button("Disconnect")}.disabled)`));
+  await tab.evaluate(`void setTimeout(() => ${button("Disconnect")}.click(), 0)`);
+  await waitFor("the disconnection confirmation", async () => {
+    try {
+      await tab.send("Page.handleJavaScriptDialog", { accept: true });
+      return true;
+    } catch { return false; }
+  });
+  await waitFor("the network to disconnect", () => tab.evaluate<boolean>(`Boolean(${button("Connect")})`));
+  await openLink("/");
+  await waitForDashboard(2, 2, 2);
+  await openLink("/links");
+  await waitForOffers("Stage", ["RAKUTEN offer 1"]);
+  assert.deepEqual(await optionValues("Network"), ["all", "cj", "rakuten"]);
+  assert.deepEqual(await optionValues("Advertiser"), ["", "Sample Shop"]);
+
+  await openLink("/networks");
+  await openLink("/networks/testnet");
+  await click("Connect");
+  await openLink("/links?network=testnet");
+  await click("Staged");
+  await waitForOffers("Unstage", [firstTestOffer]);
+  assert.equal(await downloadCsv(), [header, testOfferRow].join("\r\n"));
+
+  // Keep the regular providers mocked while All networks exercises the real Test Network endpoint.
+  await tab.evaluate(`(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fixtureCollections = [];
+    window.fetch = (url, options) => {
+      const path = String(url);
+      if (!path.startsWith("/api/guest/fetch/")) return nativeFetch(url, options);
+      window.fixtureCollections.push(path);
+      if (path === "/api/guest/fetch/testnet?test=1") return nativeFetch(url, options);
+      const now = new Date().toISOString();
+      const syncRun = { id: crypto.randomUUID(), network: path.split("/").at(-1), status: "success", normalizedCount: 0,
+        fetchedCount: 0, partialFailures: [], excluded: [], createdAt: now, completedAt: now };
+      return Promise.resolve(Response.json({ ok: true, coupons: [], syncRun }));
+    };
+  })()`);
+  await click("Inbox");
+  await selectOption("Network", "all");
+  await click("Get links");
+  await waitFor("collection across the available networks", () => tab.evaluate<boolean>(
+    `window.fixtureCollections.length === 3 && Boolean(${button("Get links")} && !${button("Get links")}.disabled)`,
+  ));
+  assert.deepEqual(await tab.evaluate<string[]>("window.fixtureCollections"), [
+    "/api/guest/fetch/cj", "/api/guest/fetch/rakuten", "/api/guest/fetch/testnet?test=1",
+  ]);
+  await click("Staged");
+  await waitForOffers("Unstage", [cjOffer, firstTestOffer]);
+  console.log("PASS: combined dashboard, filtered CSV, and visibility after advertiser deselection, disconnect, and reconnect");
 } catch (error) {
   const status = await page?.evaluate<string>(
     `Array.from(document.querySelectorAll('[role="status"], [role="alert"]')).map(element => element.textContent).join("\\n")`,

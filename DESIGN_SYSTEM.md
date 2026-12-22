@@ -37,7 +37,7 @@ problems with color or decoration.
 - Dashboard: one scannable summary, one clear next action, compact metrics.
 - Networks: connection status and setup path first.
 - Network settings: one column, connection form first; connected networks show advertiser search and selection directly below the form. No separate Advertisers tab.
-- Links: use Inbox to collect and stage links. Use Staged to remove links from the selection and export the results of the current filters across all pages. Keep date controls in Inbox and paginate results at 50 rows. Show stage errors in the affected row, collection exceptions below Get links, and CSV exclusions near export.
+- Links: use Inbox to collect and stage links. Use Staged to remove links from the selection and export the results of the current filters across all pages. Keep date controls in Inbox and paginate results at 50 rows. Put link opening and copying in the first column. Pin the Action column to the right during horizontal scrolling. Show stage errors in the affected row, collection exceptions below Get links, and CSV exclusions near export.
 - Login: low cognitive load and an obvious guest path.
 
 Use one focal point and one primary action per screen. Supporting actions must

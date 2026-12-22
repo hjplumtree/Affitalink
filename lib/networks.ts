@@ -37,6 +37,10 @@ function getNetwork(networkId: string) {
   return NETWORKS[networkId] || null;
 }
 
+function networkName(networkId: string) {
+  return networkId === TEST_NETWORK.id ? TEST_NETWORK.name : getNetwork(networkId)?.name || networkId;
+}
+
 function createEmptyCredentials(networkId: string) {
   const network = getNetwork(networkId);
   return network
@@ -44,4 +48,4 @@ function createEmptyCredentials(networkId: string) {
     : {};
 }
 
-export { NETWORKS, TEST_NETWORK, createEmptyCredentials, getNetwork };
+export { NETWORKS, TEST_NETWORK, createEmptyCredentials, getNetwork, networkName };
