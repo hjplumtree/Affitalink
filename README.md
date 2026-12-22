@@ -107,7 +107,7 @@ Collection and check saves temporarily disable export so an unsaved check cannot
 appear in the file. Rows that cannot be formatted are excluded, with a count and
 reason shown beside the results; no file is created if all rows are excluded.
 
-Edit `OFFER_CSV_COLUMNS` in `lib/offerCsv.cjs` to change the output. Each entry's
+Edit `OFFER_CSV_COLUMNS` in `lib/offerCsv.ts` to change the output. Each entry's
 `field` selects a saved common field, `header` names the CSV column, and its
 position sets the order. An optional `format(value)` changes only its output:
 
@@ -141,12 +141,12 @@ Storage integration checks:
   **new, disposable** database named `affitalink_storage_test`. Run it with
   `psql -d affitalink_storage_test -f tests/storage-postgres.sql` on a test PostgreSQL
   instance. It creates test roles and an `auth.users` stub; never use the app database.
-- For real IndexedDB checks, temporarily create `pages/__storage-check.js` containing
+- For real IndexedDB checks, temporarily create `pages/__storage-check.tsx` containing
   `export { default } from "../tests/support/StorageCheckPage";`. With the dev server
   running, open `http://affitalink-storage.localhost:7777/__storage-check`, run the
   checks, reload, then select **Check after reload** and **Clean test data**. The test
   refuses to overwrite an existing database. Remove the temporary page afterwards.
-- For collection and checkbox UI scenarios, use a temporary `pages/__links-check.js`
+- For collection and checkbox UI scenarios, use a temporary `pages/__links-check.tsx`
   exporting `../tests/support/LinksWorkflowCheckPage`. At the same isolated host,
   open `/__links-check`, select **Prepare test**, and exercise the actual Links page
   with the response modes. **Inspect saved data** reads the real IndexedDB. Clean

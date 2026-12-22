@@ -8,7 +8,7 @@
 - Backend: mixed browser and Supabase workspaces
 - Tone: compact, utilitarian, calm
 - Product flow: `Networks (connection and advertiser selection) -> Links`
-- Theme source: `styles/globals.css` and `tailwind.config.cjs`
+- Theme source: `styles/globals.css` and `tailwind.config.ts`
 
 Treat this profile as fixed unless the product owner changes it.
 
