@@ -16,6 +16,10 @@ type ProtocolResponse = {
   error?: { message: string };
 };
 
+type DownloadEvent =
+  | { method: "Browser.downloadWillBegin"; params: { guid: string; suggestedFilename: string } }
+  | { method: "Browser.downloadProgress"; params: { guid: string; state: string } };
+
 async function connectToPage(endpoint: string) {
   const targets = await fetch(`http://127.0.0.1:${endpoint}/json/list`).then((response) => response.json()) as
     { type: string; webSocketDebuggerUrl: string }[];
@@ -23,6 +27,18 @@ async function connectToPage(endpoint: string) {
   assert.ok(tab, "Chromium must expose the test tab");
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
   await waitFor("Chromium DevTools to connect", async () => socket.readyState === WebSocket.OPEN);
+  const downloadNames = new Map<string, string>();
+  const completedDownloads: string[] = [];
+  socket.addEventListener("message", (event) => {
+    const download = JSON.parse(String(event.data)) as DownloadEvent;
+    if (download.method === "Browser.downloadWillBegin") {
+      downloadNames.set(download.params.guid, download.params.suggestedFilename);
+    } else if (download.method === "Browser.downloadProgress" && download.params.state === "completed") {
+      const name = downloadNames.get(download.params.guid);
+      if (name) completedDownloads.push(name);
+      downloadNames.delete(download.params.guid);
+    }
+  });
   let nextId = 0;
 
   function send<T>(method: string, params: object = {}) {
@@ -53,7 +69,7 @@ async function connectToPage(endpoint: string) {
     return response.result.value;
   }
 
-  return { send, evaluate, close: () => socket.close() };
+  return { send, evaluate, completedDownloads, close: () => socket.close() };
 }
 
 await waitFor("Next.js to serve the browser fixture", async () => {
@@ -87,7 +103,7 @@ try {
   });
   const tab = await connectToPage(endpoint);
   page = tab;
-  await tab.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+  await tab.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, eventsEnabled: true });
   const navigation = await tab.send<{ errorText?: string }>("Page.navigate", { url: fixtureUrl });
   assert.equal(navigation.errorText, undefined);
 
@@ -139,8 +155,9 @@ try {
     for (const file of await readdir(downloads)) {
       if (file.startsWith(prefix) && file.endsWith(".csv")) await rm(join(downloads, file));
     }
+    const before = tab.completedDownloads.length;
     await click("Export CSV", doc);
-    const filename = await waitFor("the completed CSV download", async () => (await readdir(downloads))
+    const filename = await waitFor("the completed CSV download", async () => tab.completedDownloads.slice(before)
       .find((file) => file.startsWith(prefix) && file.endsWith(".csv")));
     return readFile(join(downloads, filename), "utf8");
   }
