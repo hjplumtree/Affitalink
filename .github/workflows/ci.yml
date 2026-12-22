@@ -66,7 +66,6 @@ jobs:
           --health-retries 10
     env:
       PGHOST: 127.0.0.1
-      PGPORT: ${{ job.services.postgres.ports[5432] }}
       PGUSER: postgres
       PGPASSWORD: affitalink-ci-test
     steps:
@@ -77,6 +76,10 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Apply migrations and verify storage
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: psql -Xw -d affitalink_storage_test -f tests/storage-postgres.sql
       - name: Verify overlapping collection and check writes
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: node --test tests/integration/postgres-concurrency.test.ts
