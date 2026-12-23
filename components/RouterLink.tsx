@@ -3,11 +3,11 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import { cn } from "../lib/utils";
 
-type RouterLinkProps = Omit<ComponentProps<typeof Link>, "href"> & { to: string; _hover?: unknown };
+type RouterLinkProps = Omit<ComponentProps<typeof Link>, "href" | "color"> & { to: string };
 
-export default function RouterLink({ to, children, className, color, _hover, ...props }: RouterLinkProps) {
+export default function RouterLink({ to, children, className, ...props }: RouterLinkProps) {
   const router = useRouter();
-  const isActive = router.pathname === to || (to !== "/" && router.pathname.startsWith(`${to}/`)) || (to === "/links" && router.pathname === "/coupons");
+  const isActive = router.pathname === to || (to !== "/" && router.pathname.startsWith(`${to}/`));
 
   return (
     <Link

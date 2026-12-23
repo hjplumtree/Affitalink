@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createFakeSupabaseClient } from "./support/fakeSupabaseClient.ts";
-import { fetchNormalizedCoupons, isCouponInRange, normalizeOffer, runManualSync } from "../lib/server/syncEngine.ts";
+import { mockCjNetwork } from "./support/mockCjNetwork.ts";
+import { fetchNormalizedOffers, isOfferInRange, normalizeOffer, runManualSync } from "../lib/server/syncEngine.ts";
 import { createId } from "../lib/server/dataStore.ts";
 import { normalizeEbayDeal } from "../lib/server/networkAdapters/ebay.ts";
 import { createEmptyCredentials } from "../lib/networks.ts";
@@ -18,7 +19,9 @@ function offerBatch(offers: SourceOffer[]) {
   return { offers, failures: [], excluded: [], fetchedCount: offers.length };
 }
 
-function bootstrapStore(workspaceId = "workspace_default") {
+const workspace = { workspaceId: "workspace_test" };
+
+function bootstrapStore(workspaceId = workspace.workspaceId) {
   const store = createFakeSupabaseClient({ workspaces: [{ id: workspaceId, name: "Test" }] });
   setSupabaseClientForTests(store as unknown as StoreClient);
   return store;
@@ -37,31 +40,31 @@ test("stored object IDs keep the full UUID", () => {
 
 test("date filtering keeps coupons active during the selected range", () => {
   bootstrapStore();
-  assert.equal(isCouponInRange({ startsAt: "2026-09-10", endsAt: "2026-09-30" }, "2026-09-20", "2026-09-25"), true);
-  assert.equal(isCouponInRange({ startsAt: "2026-10-01", endsAt: "2026-10-30" }, "2026-09-20", "2026-09-25"), false);
-  assert.equal(isCouponInRange({ startsAt: "", endsAt: "" }, "2026-09-20", "2026-09-25"), true);
+  assert.equal(isOfferInRange({ startsAt: "2026-09-10", endsAt: "2026-09-30" }, "2026-09-20", "2026-09-25"), true);
+  assert.equal(isOfferInRange({ startsAt: "2026-10-01", endsAt: "2026-10-30" }, "2026-09-20", "2026-09-25"), false);
+  assert.equal(isOfferInRange({ startsAt: "", endsAt: "" }, "2026-09-20", "2026-09-25"), true);
 });
 
 test("date filtering includes the entire end date and handles Unix epoch dates", () => {
-  assert.equal(isCouponInRange({ startsAt: "2026-09-25T23:59:59.999Z" }, null, "2026-09-25"), true);
-  assert.equal(isCouponInRange({ startsAt: "2026-09-26T00:00:00Z" }, null, "2026-09-25"), false);
-  assert.equal(isCouponInRange({ endsAt: "1969-12-31T23:59:59Z" }, "1970-01-01", null), false);
-  assert.equal(isCouponInRange({ endsAt: "1970-01-01T00:00:00Z" }, "1970-01-02", null), false);
-  assert.equal(isCouponInRange({ startsAt: "1970-01-01T00:00:00Z" }, null, "1969-12-31"), false);
+  assert.equal(isOfferInRange({ startsAt: "2026-09-25T23:59:59.999Z" }, null, "2026-09-25"), true);
+  assert.equal(isOfferInRange({ startsAt: "2026-09-26T00:00:00Z" }, null, "2026-09-25"), false);
+  assert.equal(isOfferInRange({ endsAt: "1969-12-31T23:59:59Z" }, "1970-01-01", null), false);
+  assert.equal(isOfferInRange({ endsAt: "1970-01-01T00:00:00Z" }, "1970-01-02", null), false);
+  assert.equal(isOfferInRange({ startsAt: "1970-01-01T00:00:00Z" }, null, "1969-12-31"), false);
 });
 
 test("provider duplicates collapse to one coupon before saving", async () => {
   bootstrapStore();
   const coupon = { sourceOfferId: "same", merchantId: "9", merchantName: "Shop", title: "Offer" };
-  const result = await fetchNormalizedCoupons(
+  const result = await fetchNormalizedOffers(
     "testnet",
     {},
     ["9"],
     { offerFetcher: async () => offerBatch([coupon, { ...coupon, title: "Latest offer" }]) }
   );
   assert.equal(result.fetchedCount, 2);
-  assert.equal(result.coupons.length, 1);
-  assert.equal(result.coupons[0].title, "Latest offer");
+  assert.equal(result.offers.length, 1);
+  assert.equal(result.offers[0].title, "Latest offer");
 });
 
 test("eBay deals map into the shared coupon model", () => {
@@ -137,7 +140,7 @@ test("eBay settings reject malformed marketplace values before a request", async
 });
 
 test("login redirects stay inside Affitalink", () => {
-  assert.equal(getSafeInternalPath("/coupons?network=cj"), "/coupons?network=cj");
+  assert.equal(getSafeInternalPath("/links?network=cj"), "/links?network=cj");
   assert.equal(getSafeInternalPath("https://example.com"), "/");
   assert.equal(getSafeInternalPath("//example.com"), "/");
   assert.equal(getSafeInternalPath("/\\example.com"), "/");
@@ -145,37 +148,38 @@ test("login redirects stay inside Affitalink", () => {
 
 test("connector writes reject unknown networks before storage", async () => {
   bootstrapStore();
-  await assert.rejects(() => saveMerchants("unknown", []), /Unsupported connector/);
+  await assert.rejects(() => saveMerchants("unknown", [], workspace), /Unsupported connector/);
 });
 
-test("sync updates coupons without marking unseen records missing", async () => {
+test("sync updates coupons without marking unseen records missing", async (t) => {
   const store = bootstrapStore();
-  await connectAndFetchMerchants("testnet", { test_token_77777: "77777", test_sid_77777: "77777" });
-  const coupon = { sourceOfferId: "one", merchantId: "13816", merchantName: "Shop", title: "Offer", description: "", couponCode: "SAVE", destinationUrl: "", sourceUrl: "", startsAt: "", endsAt: "", raw: {} };
-  await runManualSync("testnet", { fetchOffers: async () => offerBatch([coupon]) });
-  await runManualSync("testnet", { fetchOffers: async () => offerBatch([]) });
+  await connectAndFetchMerchants("cj", mockCjNetwork(t), workspace);
+  const coupon = { sourceOfferId: "one", merchantId: "9", merchantName: "Shop", title: "Offer", description: "", couponCode: "SAVE", destinationUrl: "", sourceUrl: "", startsAt: "", endsAt: "", raw: {} };
+  await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([coupon]) });
+  await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([]) });
   assert.equal(store.dump().coupon_snapshots[0].status, "active");
 });
 
-test("repeated sync updates one stable coupon row", async () => {
+test("repeated sync updates one stable coupon row", async (t) => {
   const store = bootstrapStore();
-  await connectAndFetchMerchants("testnet", { test_token_77777: "77777", test_sid_77777: "77777" });
-  const coupon = { sourceOfferId: "stable", merchantId: "13816", merchantName: "Shop", title: "First title", raw: {} };
-  await runManualSync("testnet", { fetchOffers: async () => offerBatch([coupon]) });
+  await connectAndFetchMerchants("cj", mockCjNetwork(t), workspace);
+  const coupon = { sourceOfferId: "stable", merchantId: "9", merchantName: "Shop", title: "First title", raw: {} };
+  await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([coupon]) });
   const firstId = store.dump().coupon_snapshots[0].id;
-  await runManualSync("testnet", { fetchOffers: async () => offerBatch([{ ...coupon, title: "Updated title" }]) });
+  await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([{ ...coupon, title: "Updated title" }]) });
   const saved = store.dump().coupon_snapshots;
   assert.equal(saved.length, 1);
   assert.equal(saved[0].id, firstId);
   assert.equal(saved[0].title, "Updated title");
 });
 
-test("sync retains good results and records the original invalid item as a partial failure", async () => {
+test("sync retains good results and records the original invalid item as a partial failure", async (t) => {
   const store = bootstrapStore();
-  await connectAndFetchMerchants("testnet", { test_token_77777: "77777", test_sid_77777: "77777" });
+  await connectAndFetchMerchants("cj", mockCjNetwork(t), workspace);
   const source = { originalDate: "invalid", other: [0, false] };
-  const coupon = { sourceOfferId: "stable", merchantId: "13816", merchantName: "Shop", title: "Valid", raw: { originalDate: "" } };
-  const result = await runManualSync("testnet", {
+  const coupon = { sourceOfferId: "stable", merchantId: "9", merchantName: "Shop", title: "Valid", raw: { originalDate: "" } };
+  const result = await runManualSync("cj", {
+    ...workspace,
     fetchOffers: async () => offerBatch([coupon, { ...coupon, title: "Invalid", endsAt: "invalid", raw: source }]),
   });
   assert.equal(result.status, "partial_failure");
@@ -184,10 +188,10 @@ test("sync retains good results and records the original invalid item as a parti
   assert.deepEqual(result.partialFailures[0].raw, source);
 });
 
-test("sync uses the requested workspace for every stored coupon", async () => {
+test("sync uses the requested workspace for every stored coupon", async (t) => {
   const store = bootstrapStore("workspace_team");
-  await connectAndFetchMerchants("testnet", { test_token_77777: "77777", test_sid_77777: "77777" }, { workspaceId: "workspace_team" });
-  await runManualSync("testnet", { workspaceId: "workspace_team" });
+  await connectAndFetchMerchants("cj", mockCjNetwork(t), { workspaceId: "workspace_team" });
+  await runManualSync("cj", { workspaceId: "workspace_team" });
   assert.ok(store.dump().coupon_snapshots.every((coupon) => coupon.workspace_id === "workspace_team"));
 });
 

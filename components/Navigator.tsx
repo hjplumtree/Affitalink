@@ -1,10 +1,8 @@
-import type { ComponentProps } from "react";
 import Image from "next/image";
 import { BarChart3, Link2, LogIn, LogOut, Network } from "lucide-react";
 import logo from "../public/logo.svg";
 import RouterLink from "./RouterLink";
 import { useOptionalAuth } from "./AuthProvider";
-import { cn } from "../lib/utils";
 
 const navigation = [
   { href: "/", label: "Dashboard", icon: BarChart3 },
@@ -12,12 +10,12 @@ const navigation = [
   { href: "/links", label: "Links", icon: Link2 },
 ];
 
-export default function Navigator({ className, style }: Pick<ComponentProps<"aside">, "className" | "style">) {
+export default function Navigator() {
   const auth = useOptionalAuth();
   const user = auth?.user || null;
 
   return (
-    <aside className={cn("fixed inset-y-0 left-0 z-50 flex w-16 flex-col border-r border-white/10 bg-foreground px-2 py-4 lg:w-[232px] lg:px-4", className)} style={style}>
+    <aside className="fixed inset-y-0 left-0 z-50 flex w-16 flex-col border-r border-white/10 bg-foreground px-2 py-4 lg:w-[232px] lg:px-4">
       <div className="flex h-11 items-center gap-3 px-1 lg:px-2">
         <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.06]">
           <Image src={logo} alt="Affitalink" width={21} height={21} priority />

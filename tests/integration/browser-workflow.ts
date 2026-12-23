@@ -174,12 +174,23 @@ try {
     ));
   }
 
-  async function waitForDashboard(networks: number, advertisers: number, offers: number) {
+  async function waitForDashboard(networks: number, advertisers: number, inbox: number, staged: number) {
     await waitForHeading("Dashboard");
-    const expected = JSON.stringify([[String(networks), "Connected networks"], [String(advertisers), "Selected advertisers"], [String(offers), "Links"]]);
-    await waitFor(`dashboard counts ${expected}`, () => tab.evaluate<boolean>(
-      `JSON.stringify(Array.from(document.querySelectorAll("main section a"), link => Array.from(link.querySelectorAll("p"), value => value.textContent))) === ${JSON.stringify(expected)}`,
+    const summary = `${networks} connected ${networks === 1 ? "network" : "networks"} · ${advertisers} selected ${advertisers === 1 ? "advertiser" : "advertisers"}`.replaceAll(" ", "");
+    const counts = inbox + staged ? [`${inbox}Inbox`, `${staged}Staged`] : [];
+    await waitFor(`dashboard counts ${networks}, ${advertisers}, ${inbox}, ${staged}`, () => tab.evaluate<boolean>(
+      `document.querySelector('main #network-summary')?.textContent.replace(/\\s/g, "") === ${JSON.stringify(summary)} &&
+        JSON.stringify(Array.from(document.querySelectorAll('main nav[aria-label="Link counts"] a'), link => link.textContent.trim())) === ${JSON.stringify(JSON.stringify(counts))}`,
     ));
+  }
+
+  async function followDashboardAction(label: string, href: string) {
+    const selector = `Array.from(document.querySelectorAll(${JSON.stringify(`main a[href="${href}"]`)})).find(link => !link.closest("#network-summary"))`;
+    await waitFor(`the ${label} dashboard action`, () => tab.evaluate<boolean>(
+      `${selector}?.textContent.trim() === ${JSON.stringify(label)}`,
+    ));
+    assert.equal(await tab.evaluate(`Array.from(document.querySelectorAll("main a, main button")).filter(control => !control.closest("#network-summary")).length`), 1);
+    await tab.evaluate(`${selector}.click()`);
   }
 
   async function setAdvertiser(name: string, checked: boolean) {
@@ -191,10 +202,21 @@ try {
     ));
   }
 
+  async function disconnectNetwork() {
+    await tab.send("Page.enable");
+    await waitFor("the Disconnect button", () => tab.evaluate<boolean>(`Boolean(${button("Disconnect")} && !${button("Disconnect")}.disabled)`));
+    await tab.evaluate(`void setTimeout(() => ${button("Disconnect")}.click(), 0)`);
+    await waitFor("the disconnection confirmation", async () => {
+      try {
+        await tab.send("Page.handleJavaScriptDialog", { accept: true });
+        return true;
+      } catch { return false; }
+    });
+    await waitFor("the network to disconnect", () => tab.evaluate<boolean>(`Boolean(${button("Connect")})`));
+  }
+
   await openLink("/");
-  await waitForDashboard(0, 0, 0);
-  assert.equal(await tab.evaluate(`Boolean(document.querySelector('main a[href="/networks"]')?.textContent.includes("Connect network"))`), true);
-  assert.equal(await tab.evaluate(`document.querySelector("main header").textContent.includes("Connect network")`), false);
+  await waitForDashboard(0, 0, 0, 0);
   await tab.send("Page.navigate", { url: fixtureUrl });
 
   await click("Prepare test");
@@ -211,7 +233,8 @@ try {
   assert.equal(await tab.evaluate(`Boolean(${button("Export CSV", links)})`), false);
   assert.equal(await tab.evaluate(`Boolean(${links}?.querySelector('tbody input[type="checkbox"]'))`), false);
   const headers = await tab.evaluate<string[]>(`Array.from(${links}.querySelectorAll("thead th"), cell => cell.textContent.trim())`);
-  assert.deepEqual(headers, ["Link", "Advertiser", "Description", "Code", "Active dates", "Action"]);
+  assert.deepEqual(headers, ["Link", "Advertiser", "Description", "Code", "Start date", "End date", "Action"]);
+  assert.deepEqual(await tab.evaluate(`Array.from(${links}.querySelector("tbody tr").cells).slice(-3, -1).map(cell => cell.textContent.trim())`), ["", ""]);
 
   const openOffer = `${links}.querySelector('tbody a[aria-label="Open link: CJ offer 1"]')`;
   assert.equal(await tab.evaluate(`${openOffer}?.href`), "https://example.com/");
@@ -265,8 +288,10 @@ try {
   await selectOption("Response", "changed");
   await click("Get links", links);
   await waitForOffers("Stage", ["RAKUTEN offer 1"], links);
+  assert.deepEqual(await tab.evaluate(`Array.from(${links}.querySelector("tbody tr").cells).slice(-3, -1).map(cell => cell.querySelector("time")?.dateTime ?? cell.textContent.trim())`), ["2026-12-21T12:00:00Z", ""]);
   await click("Staged", links);
   await waitForOffers("Unstage", [cjOffer], links);
+  assert.deepEqual(await tab.evaluate(`Array.from(${links}.querySelectorAll("tbody time"), time => time.dateTime)`), ["2026-12-21T12:00:00Z", "2026-12-27T12:00:00Z"]);
   await tab.evaluate(`${frame}.contentWindow.affitalinkBeforeReload = true`);
   await click("Reload links");
   await waitFor("the fresh Links document", () => tab.evaluate<boolean>(
@@ -287,9 +312,11 @@ try {
   assert.ok(liveSettings && liveCredentials, "The fixture must populate the regular browser workspace");
 
   async function verifyNetworkList(testConnected: boolean) {
-    await waitFor("regular statuses and four loaded provider logos", () => tab.evaluate<boolean>(
-      `Boolean(document.querySelector('a[href="/networks/rakuten"]')?.textContent.includes("Connected")) &&
-        Array.from(document.querySelectorAll('main a[href^="/networks/"] img')).filter(image => image.naturalWidth > 0).length === 4`,
+    await waitFor("the connected Rakuten entry", () => tab.evaluate<boolean>(
+      `Boolean(document.querySelector('a[href="/networks/rakuten"]')?.textContent.includes("Connected"))`,
+    ));
+    await waitFor("four loaded provider logos", () => tab.evaluate<boolean>(
+      `Array.from(document.querySelectorAll('main a[href^="/networks/"] img')).filter(image => image.naturalWidth > 0).length === 4`,
     ));
     const list = await tab.evaluate<string[][]>(
       `Array.from(document.querySelectorAll('main a[href^="/networks/"]')).map(link =>
@@ -313,7 +340,20 @@ try {
   await verifyNetworkList(false);
   await openLink("/networks/testnet");
   await waitForHeading("Test Network");
+  await tab.evaluate(`(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.testConnections = [];
+    window.fetch = (url, options) => {
+      const path = String(url);
+      if (path.startsWith("/api/guest/connectors/testnet/")) window.testConnections.push([path, JSON.parse(options.body)]);
+      return nativeFetch(url, options);
+    };
+  })()`);
   await click("Connect");
+  await waitFor("the sample commission next to 24S", () => tab.evaluate<boolean>(
+    `Array.from(document.querySelectorAll("label")).find(label => label.textContent.trim() === "24S")?.parentElement.textContent.includes("Commission · 8% on first orders")`,
+  ));
+  assert.deepEqual(await tab.evaluate("window.testConnections"), [["/api/guest/connectors/testnet/test", {}]]);
   for (const name of ["24S", "Agoda", "Forever 21", "Saks Fifth Avenue", "Yoox"]) {
     await setAdvertiser(name, false);
   }
@@ -331,13 +371,42 @@ try {
   await openLink("/networks/testnet");
   for (const name of ["24S", "Forever 21", "Saks Fifth Avenue"]) await setAdvertiser(name, true);
   await openLink("/");
-  await waitForDashboard(3, 5, 2);
+  await waitForDashboard(3, 5, 1, 1);
+  await clickControl(`document.querySelector('#network-summary a[href="/networks"]')`, "the connected networks count");
+  await waitForHeading("Networks");
+  await openLink("/");
+  await waitForDashboard(3, 5, 1, 1);
+  await clickControl(`document.querySelector('main a[href="/links?view=staged"]')`, "the Staged dashboard count");
+  await waitForOffers("Unstage", [cjOffer]);
+  await tab.evaluate("window.affitalinkBeforeReload = true");
+  await tab.send("Page.reload");
+  await waitFor("the Staged view after reload", () => tab.evaluate<boolean>(
+    `window.affitalinkBeforeReload !== true && ${button("Staged")}?.getAttribute("aria-pressed") === "true"`,
+  ));
+  await waitForOffers("Unstage", [cjOffer]);
+  await openLink("/");
+  await waitForDashboard(3, 5, 1, 1);
+  await clickControl(`document.querySelector('main a[href="/links"]')`, "the Inbox dashboard count");
+  await waitForOffers("Stage", ["RAKUTEN offer 1"]);
+  console.log("PASS: dashboard counts open both Links views and Staged survives a reload");
   await openLink("/networks");
   await openLink("/networks/testnet");
+  await setAdvertiser("Agoda", true);
+  await setAdvertiser("Yoox", true);
   await openLink("/links?network=testnet");
   await click("Get links");
   const firstTestOffer = "15% OFF ON YOUR FIRST PURCHASE";
   const secondTestOffer = "Extra 40% Off Sale";
+  await waitForOffers("Stage", [firstTestOffer, secondTestOffer, "Spring Sale", "15% Off City Stays", "Weekend Hotel Deals", "25% Off Designer Shoes", "Free Shipping on Orders Over $150"]);
+  const sampleDates = await tab.evaluate<string[]>(`Array.from(document.querySelector('[aria-label="Stage: Extra 40% Off Sale"]').closest("tr").querySelectorAll("time"), cell => cell.dateTime)`);
+  assert.equal(sampleDates.length, 2);
+  assert.ok(sampleDates[0] < sampleDates[1]);
+  assert.equal(await tab.evaluate(`document.querySelector('[aria-label="Stage: Spring Sale"]').closest("tr").querySelectorAll("time").length`), 0);
+  await openLink("/networks");
+  await openLink("/networks/testnet");
+  await setAdvertiser("Agoda", false);
+  await setAdvertiser("Yoox", false);
+  await openLink("/links?network=testnet");
   await waitForOffers("Stage", [firstTestOffer, secondTestOffer, "Spring Sale"]);
   await clickControl(offerAction("Stage", firstTestOffer), "staging the 24S offer");
   await clickControl(offerAction("Stage", secondTestOffer), "staging the Forever 21 offer");
@@ -358,6 +427,7 @@ try {
   const [testHeader, testRow, ...testExtra] = testCsv.split("\r\n");
   assert.equal(testHeader, header);
   assert.match(testRow, /^"testnet","Forever 21","Extra 40% Off Sale",/);
+  assert.ok(testRow.includes(sampleDates.map((date) => `"${date}"`).join(",")), "The downloaded CSV should contain both sample dates");
   assert.deepEqual(testExtra, []);
 
   await clickControl(offerAction("Unstage", secondTestOffer), "unstaging the Forever 21 offer");
@@ -414,12 +484,35 @@ try {
 
   // CJ and Rakuten share an advertiser ID in this fixture. The selection applies per network.
   await openLink("/networks");
+  await tab.evaluate(`(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fixtureCommissionFailure = true;
+    window.fetch = (url, options) => {
+      if (String(url) !== "/api/connectors/cj/commissions") return nativeFetch(url, options);
+      if (window.fixtureCommissionFailure) return Promise.resolve(Response.json({ ok: false, error: { message: "Could not load commissions" } }, { status: 502 }));
+      return Promise.resolve(Response.json({ ok: true, commissions: [
+        { advertiserId: "9", program: "Publisher terms", rules: ["Online sale: 5% · New customers"] },
+        { advertiserId: "99", program: "Other advertiser", rules: ["Unlisted terms"] },
+      ] }));
+    };
+  })()`);
   await openLink("/networks/cj");
+  await waitFor("a commission error beside the advertiser list", () => tab.evaluate<boolean>(
+    `document.querySelector('[role="alert"]')?.textContent === "Could not load commissions"`,
+  ));
   await setAdvertiser("Sample Shop", false);
+  await openLink("/networks");
+  await tab.evaluate("window.fixtureCommissionFailure = false");
+  await openLink("/networks/cj");
+  await waitFor("active commission details in the advertiser row", () => tab.evaluate<boolean>(
+    `Array.from(document.querySelectorAll("label")).find(label => label.textContent.trim() === "Sample Shop")?.parentElement.textContent.includes("Online sale: 5% · New customers")`,
+  ));
+  assert.equal(await tab.evaluate(`document.body.innerText.includes("Unlisted terms")`), false);
   await openLink("/links");
   await waitForOffers("Stage", ["RAKUTEN offer 1", secondTestOffer, "Spring Sale"]);
   await click("Staged");
   await waitForOffers("Unstage", [firstTestOffer]);
+  assert.equal(await tab.evaluate(`document.body.innerText.includes("Online sale: 5%")`), false);
   assert.deepEqual(await optionValues("Advertiser"), ["", "24S"]);
   assert.equal(await downloadCsv(), [header, testOfferRow].join("\r\n"));
   await openLink("/networks");
@@ -430,7 +523,7 @@ try {
   await setAdvertiser("24S", false);
   await setAdvertiser("Forever 21", false);
   await openLink("/");
-  await waitForDashboard(3, 3, 3);
+  await waitForDashboard(3, 3, 2, 1);
   await openLink("/links");
   await waitForOffers("Stage", ["RAKUTEN offer 1", "Spring Sale"]);
   assert.deepEqual(await optionValues("Advertiser"), ["", "Saks Fifth Avenue", "Sample Shop"]);
@@ -440,18 +533,9 @@ try {
 
   await openLink("/networks");
   await openLink("/networks/testnet");
-  await tab.send("Page.enable");
-  await waitFor("the Disconnect button", () => tab.evaluate<boolean>(`Boolean(${button("Disconnect")} && !${button("Disconnect")}.disabled)`));
-  await tab.evaluate(`void setTimeout(() => ${button("Disconnect")}.click(), 0)`);
-  await waitFor("the disconnection confirmation", async () => {
-    try {
-      await tab.send("Page.handleJavaScriptDialog", { accept: true });
-      return true;
-    } catch { return false; }
-  });
-  await waitFor("the network to disconnect", () => tab.evaluate<boolean>(`Boolean(${button("Connect")})`));
+  await disconnectNetwork();
   await openLink("/");
-  await waitForDashboard(2, 2, 2);
+  await waitForDashboard(2, 2, 1, 1);
   await openLink("/links");
   await waitForOffers("Stage", ["RAKUTEN offer 1"]);
   assert.deepEqual(await optionValues("Network"), ["all", "cj", "rakuten"]);
@@ -473,7 +557,10 @@ try {
       const path = String(url);
       if (!path.startsWith("/api/guest/fetch/")) return nativeFetch(url, options);
       window.fixtureCollections.push(path);
-      if (path === "/api/guest/fetch/testnet?test=1") return nativeFetch(url, options);
+      if (path === "/api/guest/fetch/testnet") {
+        window.testCollectionBody = JSON.parse(options.body);
+        return nativeFetch(url, options);
+      }
       const now = new Date().toISOString();
       const syncRun = { id: crypto.randomUUID(), network: path.split("/").at(-1), status: "success", normalizedCount: 0,
         fetchedCount: 0, partialFailures: [], excluded: [], createdAt: now, completedAt: now };
@@ -487,11 +574,76 @@ try {
     `window.fixtureCollections.length === 3 && Boolean(${button("Get links")} && !${button("Get links")}.disabled)`,
   ));
   assert.deepEqual(await tab.evaluate<string[]>("window.fixtureCollections"), [
-    "/api/guest/fetch/cj", "/api/guest/fetch/rakuten", "/api/guest/fetch/testnet?test=1",
+    "/api/guest/fetch/cj", "/api/guest/fetch/rakuten", "/api/guest/fetch/testnet",
   ]);
+  assert.equal(await tab.evaluate(`"auth" in window.testCollectionBody`), false);
   await click("Staged");
   await waitForOffers("Unstage", [cjOffer, firstTestOffer]);
   console.log("PASS: combined dashboard, filtered CSV, and visibility after advertiser deselection, disconnect, and reconnect");
+
+  await tab.evaluate(`(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.commissionRequests = [];
+    window.commissionErrors = [];
+    window.addEventListener("unhandledrejection", event => window.commissionErrors.push(String(event.reason)));
+    window.fetch = (url, options) => {
+      if (String(url) !== "/api/connectors/testnet/commissions") return nativeFetch(url, options);
+      return new Promise(resolve => window.commissionRequests.push({ signal: options?.signal, resolve }));
+    };
+  })()`);
+  await openLink("/networks");
+  await openLink("/networks/testnet");
+  await waitFor("an in-flight commission request", () => tab.evaluate<boolean>(`window.commissionRequests.length > 0`));
+  await openLink("/networks");
+  await waitForHeading("Networks");
+  assert.equal(await tab.evaluate(`window.commissionRequests.some(({ signal }) => signal?.aborted)`), false);
+  await tab.evaluate(`window.commissionRequests.forEach(({ resolve }) => resolve(Response.json({ ok: true, commissions: [] })))`);
+
+  assert.deepEqual(await tab.evaluate<string[]>("window.commissionErrors"), []);
+  console.log("PASS: leaving during commission loading without a runtime error");
+
+  // Reset the temporary Chromium profile's fixture storage for onboarding checks.
+  const origin = new URL(fixtureUrl).origin;
+  await tab.send("Storage.clearDataForOrigin", { origin, storageTypes: "local_storage,indexeddb" });
+  const emptyWorkspace = await tab.send<{ errorText?: string }>("Page.navigate", { url: `${origin}/` });
+  assert.equal(emptyWorkspace.errorText, undefined);
+  await waitForDashboard(0, 0, 0, 0);
+  await followDashboardAction("Connect network", "/networks");
+  await openLink("/networks/testnet");
+  await click("Connect");
+  await setAdvertiser("24S", true);
+  await openLink("/");
+  await waitForDashboard(1, 5, 0, 0);
+  await clickControl(`document.querySelector('#network-summary a[href="/networks/testnet#advertisers"]')`, "the selected advertisers count");
+  await waitFor("the advertiser settings in focus", () => tab.evaluate<boolean>(`document.activeElement?.id === "advertisers" && location.hash === "#advertisers"`));
+  await openLink("/");
+  await waitForDashboard(1, 5, 0, 0);
+  await followDashboardAction("Get links", "/links");
+  await waitForHeading("Links");
+  await waitFor("the Links collection form", () => tab.evaluate<boolean>(`Boolean(${button("Get links")})`));
+  await openLink("/networks");
+  await openLink("/networks/testnet");
+  for (const name of ["24S", "Agoda", "Forever 21", "Saks Fifth Avenue", "Yoox"]) await setAdvertiser(name, false);
+  await openLink("/");
+  await waitForDashboard(1, 0, 0, 0);
+  await followDashboardAction("Choose advertisers", "/networks/testnet#advertisers");
+  await waitForHeading("Test Network");
+  console.log("PASS: dashboard empty states each show only the next action");
+
+  const mainNavigation = `document.querySelector('nav[aria-label="Main navigation"]')`;
+  await openLink("/login");
+  await waitForHeading("Your links on any device.");
+  assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), false);
+  await clickControl(
+    `Array.from(document.querySelectorAll('main a[href="/"]')).find(link => link.textContent.trim() === "Continue without an account")`,
+    "the guest entry point",
+  );
+  await waitForDashboard(1, 0, 0, 0);
+  assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), true);
+  await openLink("/links");
+  await waitForHeading("Links");
+  assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), true);
+  console.log("PASS: login uses the public shell and guest workspace pages show the sidebar");
 } catch (error) {
   const status = await page?.evaluate<string>(
     `Array.from(document.querySelectorAll('[role="status"], [role="alert"]')).map(element => element.textContent).join("\\n")`,

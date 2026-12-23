@@ -61,30 +61,25 @@ class PsqlSession {
   }
 }
 
-type Coupon = { id: string; workspace_id: string; connector_id: string; network: string;
-  terms: string; staged: boolean; checked: boolean; checked_at: string | null; raw_json: unknown };
+type Offer = { id: string; workspace_id: string; connector_id: string; network: string;
+  terms: string; staged: boolean; raw_json: unknown; checked: boolean; checked_at: string };
 
 function sqlString(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-const readCoupon = "select to_jsonb(c) from public.coupon_snapshots c where id = 'old_id';";
+const readOffer = "select to_jsonb(c) from public.coupon_snapshots c where id = 'old_id';";
 
-function checkCoupon(coupon: Coupon) {
-  return `public.set_offer_checked(${sqlString(coupon.workspace_id)}, ${sqlString(coupon.id)},
-    true, ${sqlString(JSON.stringify(coupon))}::jsonb)`;
-}
-
-function stageCoupon(coupon: Coupon, staged: boolean) {
+function stageOffer(offer: Offer, staged: boolean) {
   return `update public.coupon_snapshots set staged = ${staged}
-    where workspace_id = ${sqlString(coupon.workspace_id)} and id = ${sqlString(coupon.id)};`;
+    where workspace_id = ${sqlString(offer.workspace_id)} and id = ${sqlString(offer.id)};`;
 }
 
-function saveCollection(coupon: Coupon, runId: string, terms = coupon.terms) {
-  const incoming = { ...coupon, terms, raw_json: { runId } };
+function saveCollection(offer: Offer, runId: string, terms = offer.terms) {
+  const incoming = { ...offer, terms, raw_json: { runId } };
   const run = {
-    id: runId, workspace_id: coupon.workspace_id, connector_id: coupon.connector_id,
-    network: coupon.network, status: "success", fetched_count: 1, normalized_count: 1,
+    id: runId, workspace_id: offer.workspace_id, connector_id: offer.connector_id,
+    network: offer.network, status: "success", fetched_count: 1, normalized_count: 1,
     created_at: "2026-10-16T10:00:00Z", completed_at: "2026-10-16T10:01:00Z",
   };
   return `select public.save_sync_result(
@@ -94,21 +89,21 @@ function saveCollection(coupon: Coupon, runId: string, terms = coupon.terms) {
   );`;
 }
 
-test("Postgres serializes collection, check and stage writes on the same offer", { timeout: 45_000 }, async (t) => {
-  const checker = new PsqlSession();
+test("Postgres preserves stage and recollected details in both transaction orders", { timeout: 45_000 }, async (t) => {
+  const editor = new PsqlSession();
   const collector = new PsqlSession();
   const observer = new PsqlSession();
-  t.after(() => Promise.all([checker.close(), collector.close(), observer.close()]));
+  t.after(() => Promise.all([editor.close(), collector.close(), observer.close()]));
 
-  await Promise.all([checker, collector, observer].map((session) =>
+  await Promise.all([editor, collector, observer].map((session) =>
     session.query("set statement_timeout = '15s'; set standard_conforming_strings = on;")));
-  const [checkPid, collectPid] = await Promise.all([checker, collector].map((session) =>
+  const [stagePid, collectPid] = await Promise.all([editor, collector].map((session) =>
     session.query("select pg_backend_pid();").then(Number)));
-  assert.ok(Number.isInteger(checkPid) && checkPid > 0);
+  assert.ok(Number.isInteger(stagePid) && stagePid > 0);
   assert.ok(Number.isInteger(collectPid) && collectPid > 0);
 
-  async function currentCoupon(): Promise<Coupon> {
-    return JSON.parse(await observer.query(readCoupon));
+  async function currentOffer(): Promise<Offer> {
+    return JSON.parse(await observer.query(readOffer));
   }
 
   async function finishInOrder(holder: PsqlSession, waiter: PsqlSession, blocker: number, blocked: number, sql: string) {
@@ -125,61 +120,32 @@ test("Postgres serializes collection, check and stage writes on the same offer",
     if (failure) throw failure.error;
   }
 
-  // Capture what the collector saw before the check transaction saved its timestamp.
-  let previous = await currentCoupon();
-  assert.equal(previous.id, "old_id", "Run storage-postgres.sql before the concurrency check");
-  const checkedAt = await checker.query(`begin; select to_jsonb(checked_at) from ${checkCoupon(previous)};`);
-  assert.ok(checkedAt);
-  await finishInOrder(checker, collector, checkPid, collectPid, saveCollection(previous, "concurrent_same"));
-  let saved = await currentCoupon();
-  assert.equal(saved.checked, true);
-  assert.equal(saved.checked_at, JSON.parse(checkedAt));
-  assert.deepEqual(saved.raw_json, { runId: "concurrent_same" });
-  t.diagnostic("An unchanged collection waits for the check and keeps its timestamp");
-
-  previous = saved;
-  await checker.query(`begin; select checked_at from ${checkCoupon(previous)};`);
-  await finishInOrder(checker, collector, checkPid, collectPid,
-    saveCollection(previous, "concurrent_changed", "New benefit terms"));
-  saved = await currentCoupon();
-  assert.equal(saved.terms, "New benefit terms");
-  assert.equal(saved.checked, false);
-  assert.equal(saved.checked_at, null);
-  t.diagnostic("A collection with new terms waits for the check and clears it");
-
-  previous = saved;
-  await collector.query(`begin; ${saveCollection(previous, "concurrent_stale_check", "Latest benefit terms")}`);
-  await finishInOrder(collector, checker, collectPid, checkPid, `
-    do $$
-    begin
-      perform ${checkCoupon(previous)};
-      raise exception 'Expected stale check conflict';
-    exception when serialization_failure then
-      if SQLERRM <> 'link changed' then raise; end if;
-    end;
-    $$;
-  `);
-  saved = await currentCoupon();
-  assert.equal(saved.terms, "Latest benefit terms");
-  assert.equal(saved.checked, false);
-  assert.equal(saved.checked_at, null);
-  t.diagnostic("A stale check waits for the collection and receives SQLSTATE 40001");
-
-  assert.equal(saved.staged, false);
-  previous = saved;
-  await checker.query(`begin; set local role service_role; ${stageCoupon(previous, true)}`);
-  await finishInOrder(checker, collector, checkPid, collectPid,
-    saveCollection(previous, "concurrent_stage", "Updated terms while staged"));
-  saved = await currentCoupon();
-  assert.equal(saved.terms, "Updated terms while staged");
-  assert.equal(saved.staged, true);
-
-  previous = saved;
-  await collector.query(`begin; ${saveCollection(previous, "concurrent_unstage", "Updated terms while unstaging")}`);
-  await finishInOrder(collector, checker, collectPid, checkPid,
-    `set role service_role; ${stageCoupon(previous, false)} reset role;`);
-  saved = await currentCoupon();
-  assert.equal(saved.terms, "Updated terms while unstaging");
-  assert.equal(saved.staged, false);
+  const initial = await currentOffer();
+  assert.equal(initial.id, "old_id", "Run storage-postgres.sql before the concurrency check");
+  assert.equal(initial.staged, false);
+  assert.equal(initial.checked, true);
+  assert.ok(initial.checked_at);
+  for (const stageFirst of [true, false]) {
+    for (const staged of [true, false]) {
+      const previous = await currentOffer();
+      const runId = `concurrent_${stageFirst ? "stage_first" : "collection_first"}_${staged}`;
+      const terms = `Updated terms for ${runId}`;
+      const selection = stageOffer(previous, staged);
+      const collection = saveCollection(previous, runId, terms);
+      if (stageFirst) {
+        await editor.query(`begin; set local role service_role; ${selection}`);
+        await finishInOrder(editor, collector, stagePid, collectPid, collection);
+      } else {
+        await collector.query(`begin; ${collection}`);
+        await finishInOrder(collector, editor, collectPid, stagePid, `set role service_role; ${selection} reset role;`);
+      }
+      const saved = await currentOffer();
+      assert.equal(saved.staged, staged);
+      assert.equal(saved.terms, terms);
+      assert.deepEqual(saved.raw_json, { runId });
+      assert.equal(saved.checked, initial.checked);
+      assert.equal(saved.checked_at, initial.checked_at);
+    }
+  }
   t.diagnostic("Staging and unstaging each preserve fresh benefit terms in either transaction order");
 });

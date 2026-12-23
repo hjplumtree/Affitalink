@@ -7,7 +7,6 @@ const compatibleNextVitals = nextVitals.map((config) =>
         ...config,
         rules: {
           ...config.rules,
-          // Keep the six known loader warnings visible; a seventh warning fails lint.
           "react-hooks/set-state-in-effect": "warn" as const,
         },
       }

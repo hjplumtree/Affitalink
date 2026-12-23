@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Builder, parseStringPromise } from "xml2js";
 import { fetchOffers } from "../lib/server/connectors.ts";
-import { fetchNormalizedCoupons, normalizeOffer } from "../lib/server/syncEngine.ts";
+import { fetchNormalizedOffers, normalizeOffer } from "../lib/server/syncEngine.ts";
 import { normalizeEbayDeal } from "../lib/server/networkAdapters/ebay.ts";
 
 const cjAuth = { token: "private-test-token", requestor_id: "company", website_id: "website" };
@@ -40,8 +40,8 @@ test("CJ preserves the full source, maps meanings, and keeps one usable link", a
   });
   const xml = cjPage([item]);
   stubCj(t, xml);
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
-  const coupon = result.coupons[0];
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
+  const coupon = result.offers[0];
   assert.equal(result.failures.length, 0);
   assert.equal(coupon.logicalKey, "cj:3989874:17364410");
   assert.equal(coupon.title, "October Offer FW26");
@@ -61,10 +61,10 @@ test("CJ separates ordinary ads from coupons and explicit sales without inferrin
     cjOffer("code", { "promotion-type": ["N/A"], "coupon-code": ["saveCaseSensitive"] }),
   ];
   stubCj(t, cjPage(items));
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
-  assert.deepEqual(result.coupons.map((c) => c.sourceOfferId), ["sale", "code"]);
-  assert.equal(result.coupons[0].couponCode, "");
-  assert.equal(result.coupons[1].couponCode, "saveCaseSensitive");
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
+  assert.deepEqual(result.offers.map((c) => c.sourceOfferId), ["sale", "code"]);
+  assert.equal(result.offers[0].couponCode, "");
+  assert.equal(result.offers[1].couponCode, "saveCaseSensitive");
   assert.equal(result.fetchedCount, 3);
   assert.equal(result.failures.length, 0);
   assert.equal(result.excluded[0].reason, "not_a_benefit");
@@ -77,8 +77,8 @@ test("ambiguous XML fields fail individually with their full source intact", asy
     cjOffer("multiple", { description: ["First", "Second"] }),
     cjOffer("nested", { description: [{ unexpected: ["Not plain text"] }] }),
   ]));
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
-  assert.equal(result.coupons.length, 1);
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
+  assert.equal(result.offers.length, 1);
   assert.equal(result.failures.length, 2);
   assert.ok(result.failures.every((f) => f.stage === "conversion"));
   assert.deepEqual((result.failures[0].raw as { description: unknown }).description, ["First", "Second"]);
@@ -118,9 +118,9 @@ test("bad duplicate and out-of-range records retain their source without overwri
     cjOffer("same", { "promotion-end-date": ["invalid"] }),
     cjOffer("expired", { "promotion-start-date": ["2025-01-01"], "promotion-end-date": ["2025-12-31"] }),
   ]));
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"], { from: "2026-10-16", to: "2026-11-15" });
-  assert.equal(result.coupons.length, 1);
-  assert.equal(result.coupons[0].endsAt, "2026-10-31T18:29:00.000Z");
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"], { from: "2026-10-16", to: "2026-11-15" });
+  assert.equal(result.offers.length, 1);
+  assert.equal(result.offers[0].endsAt, "2026-10-31T18:29:00.000Z");
   assert.equal((result.failures[0].raw as { "promotion-end-date": string[] })["promotion-end-date"][0], "invalid");
   assert.equal(result.excluded[0].reason, "outside_date_range");
   assert.equal((result.excluded[0].raw as { "link-id": string[] })["link-id"][0], "expired");
@@ -135,9 +135,9 @@ test("CJ continues beyond page 20 and uses total-matched even when a page is sho
     calls += 1;
     return new Response(cjPage([cjOffer(page)], 21, page));
   });
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
   assert.equal(calls, 21);
-  assert.equal(result.coupons.length, 21);
+  assert.equal(result.offers.length, 21);
   assert.equal(result.failures.length, 0);
 });
 
@@ -146,8 +146,8 @@ test("later HTTP failure preserves prior pages and never retains an authenticati
   t.mock.method(global, "fetch", async () => ++calls === 1
     ? new Response(cjPage([cjOffer("good")], 2))
     : new Response("echoed private-test-token", { status: 429 }));
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
-  assert.equal(result.coupons.length, 1);
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
+  assert.equal(result.offers.length, 1);
   assert.equal(result.failures[0].stage, "collection");
   assert.equal(result.failures[0].type, "transport");
   assert.equal(result.failures[0].page, 2);
@@ -160,8 +160,8 @@ test("malformed successful XML is retained while previous pages survive", async 
   let calls = 0;
   const brokenXml = "<cj-api><links><unfinished>";
   t.mock.method(global, "fetch", async () => new Response(++calls === 1 ? cjPage([cjOffer("good")], 2) : brokenXml));
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
-  assert.equal(result.coupons.length, 1);
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
+  assert.equal(result.offers.length, 1);
   assert.equal(result.failures[0].raw, brokenXml);
   assert.equal(result.failures[0].type, "parser");
 });
@@ -169,19 +169,19 @@ test("malformed successful XML is retained while previous pages survive", async 
 test("CJ cannot report a complete batch after its safety limit", async (t) => {
   let calls = 0;
   t.mock.method(global, "fetch", async () => new Response(cjPage([cjOffer(++calls)], 101, calls)));
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
   assert.equal(calls, 100);
-  assert.equal(result.coupons.length, 100);
+  assert.equal(result.offers.length, 100);
   assert.equal(result.failures[0].type, "pagination");
 });
 
 test("empty CJ results are successful but first-request authentication failure still rejects", async (t) => {
   const mock = t.mock.method(global, "fetch", async () => new Response(cjPage([])));
-  const result = await fetchNormalizedCoupons("cj", cjAuth, ["3989874"]);
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"]);
   assert.equal(result.fetchedCount, 0);
   assert.deepEqual(result.failures, []);
   mock.mock.mockImplementation(async () => new Response("private-test-token", { status: 401 }));
-  await assert.rejects(fetchNormalizedCoupons("cj", cjAuth, ["3989874"]), { type: "auth" });
+  await assert.rejects(fetchNormalizedOffers("cj", cjAuth, ["3989874"]), { type: "auth" });
 });
 
 test("Rakuten keeps classification out of title, preserves repeated metadata, and applies GMT", async (t) => {
@@ -193,13 +193,13 @@ test("Rakuten keeps classification out of title, preserves repeated metadata, an
   }] } });
   t.mock.method(global, "fetch", async (url: RequestInfo | URL) => String(url).endsWith("/token")
     ? Response.json({ access_token: "private-access-token" }) : new Response(xml));
-  const result = await fetchNormalizedCoupons("rakuten", { client_id: "id", client_secret: "secret", sid: "sid" }, ["1"]);
+  const result = await fetchNormalizedOffers("rakuten", { client_id: "id", client_secret: "secret", sid: "sid" }, ["1"]);
   assert.equal(result.failures.length, 0);
-  assert.equal(result.coupons[0].title, "");
-  assert.equal(result.coupons[0].startsAt, "2026-10-09T14:30:00.000Z");
-  assert.equal(result.coupons[0].description, "Spend 100, save 20\nMembers only");
-  assert.equal((result.coupons[0].raw.promotiontypes as { promotiontype: unknown[] }[])[0].promotiontype.length, 2);
-  assert.equal((result.coupons[0].raw.$ as { type: string }).type, "coupon");
+  assert.equal(result.offers[0].title, "");
+  assert.equal(result.offers[0].startsAt, "2026-10-09T14:30:00.000Z");
+  assert.equal(result.offers[0].description, "Spend 100, save 20\nMembers only");
+  assert.equal((result.offers[0].raw.promotiontypes as { promotiontype: unknown[] }[])[0].promotiontype.length, 2);
+  assert.equal((result.offers[0].raw.$ as { type: string }).type, "coupon");
 });
 
 test("eBay uses deal dates and group IDs, keeps zero prices and unknown source fields", () => {
@@ -228,8 +228,8 @@ test("eBay preserves good items across mapping and later-page failures", async (
     });
     return new Response("Unavailable", { status: 503 });
   });
-  const result = await fetchNormalizedCoupons("ebay", ebayAuth, ["ebay-deals"]);
-  assert.equal(result.coupons.length, 1);
+  const result = await fetchNormalizedOffers("ebay", ebayAuth, ["ebay-deals"]);
+  assert.equal(result.offers.length, 1);
   assert.equal(result.failures.length, 2);
   assert.deepEqual((result.failures.find((f) => f.stage === "conversion")?.raw as { price: unknown }).price, { value: { nested: "wrong" } });
   assert.equal(result.failures.find((f) => f.stage === "collection")?.status, 503);
@@ -241,15 +241,15 @@ test("Impact keeps the full JSON item and isolates malformed fields", async (t) 
     { Id: "bad", CampaignId: "1", CampaignName: "Shop", Name: "Offer", Terms: { unknown: "shape" } },
   ];
   t.mock.method(global, "fetch", async () => Response.json({ Promotions: promotions }));
-  const result = await fetchNormalizedCoupons("impact", { account_sid: "id", auth_token: "token" }, ["0"]);
-  assert.equal(result.coupons[0].sourceOfferId, "0");
-  assert.equal(result.coupons[0].couponCode, "0");
-  assert.deepEqual(result.coupons[0].raw, promotions[0]);
+  const result = await fetchNormalizedOffers("impact", { account_sid: "id", auth_token: "token" }, ["0"]);
+  assert.equal(result.offers[0].sourceOfferId, "0");
+  assert.equal(result.offers[0].couponCode, "0");
+  assert.deepEqual(result.offers[0].raw, promotions[0]);
   assert.deepEqual(result.failures[0].raw, promotions[1]);
 });
 
-test("the existing test connector also returns a collection result with its raw item", async () => {
-  const result = await fetchOffers("testnet", { test_token_77777: "77777", test_sid_77777: "77777" }, ["13816"]);
+test("Test Network returns a collection result with its raw item without credentials", async () => {
+  const result = await fetchOffers("testnet", {}, ["13816"]);
   assert.equal(result.offers.length, 1);
   assert.equal(result.fetchedCount, 1);
   assert.deepEqual(result.failures, []);

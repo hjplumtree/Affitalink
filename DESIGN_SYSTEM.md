@@ -47,10 +47,10 @@ not compete with them.
 
 Use the smallest existing component that fits:
 
-- Layout: `PageShell`, `Section`, `Panel`, `Stack`, `Cluster`, `PageHeader`
+- Layout: `PageShell`, `Panel`, `Stack`, `Cluster`, `PageHeader`
 - Controls: `Button`, `Input`
 - App shells: `Layouts`, `Navigator`, `PublicShell`
-- Feedback: `Loading` and inline error/success messages
+- Inline loading, error, and success feedback
 
 `PageShell` is the default for dashboard screens. The login page intentionally
 uses `PublicShell` directly. Add a shared component only after the same

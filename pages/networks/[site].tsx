@@ -1,6 +1,6 @@
 import type { FormEvent } from "react";
-import type { ConnectorPayload } from "../../lib/apiTypes";
-import type { BrowserConnector, Credentials } from "../../lib/collectionTypes";
+import type { ApiResult, ConnectorPayload } from "../../lib/apiTypes";
+import type { AdvertiserCommission, BrowserConnector, Credentials } from "../../lib/collectionTypes";
 import { errorDetails } from "../../lib/errorDetails";
 import Link from "next/link";
 import { useRouter } from "next/router";
@@ -13,7 +13,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { authFetch } from "../../lib/client/authFetch";
 import { getBrowserConnector, getSessionCredentials, removeBrowserConnector, saveBrowserConnector, saveSessionCredentials } from "../../lib/client/browserWorkspace";
-import { createEmptyCredentials, getNetwork, TEST_NETWORK } from "../../lib/networks";
+import { createEmptyCredentials, getNetwork, mergeAdvertiserSelections, supportsAdvertiserCommissions, TEST_NETWORK } from "../../lib/networks";
 
 export default function NetworkSettingsPage() {
   const router = useRouter();
@@ -32,7 +32,6 @@ export default function NetworkSettingsPage() {
   const loading = savingConnection !== null;
   const [loadingConnector, setLoadingConnector] = useState(true);
   const [error, setError] = useState("");
-  const [query, setQuery] = useState("");
   const [savingSelection, setSavingSelection] = useState(false);
   const [selectionError, setSelectionError] = useState("");
 
@@ -42,7 +41,7 @@ export default function NetworkSettingsPage() {
     async function loadConnector() {
       setLoadingConnector(true);
       setConnector(null);
-      setQuery(""); setError(""); setSelectionError("");
+      setError(""); setSelectionError("");
       try {
         if (!test) setCredentials(getSessionCredentials(networkId) || createEmptyCredentials(networkId));
         if (!user) {
@@ -68,13 +67,12 @@ export default function NetworkSettingsPage() {
     try {
       const response = user
         ? await authFetch(getAccessToken, `/api/connectors/${networkId}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auth: credentials }) })
-        : await fetch(`/api/guest/connectors/${networkId}/test${test ? "?test=1" : ""}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(test ? {} : { auth: credentials }) });
+        : await fetch(`/api/guest/connectors/${networkId}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(test ? {} : { auth: credentials }) });
       const payload: ConnectorPayload = await response.json();
       if (!response.ok) throw new Error(payload.error?.message || "Connection failed");
-      const previousSelections = new Map((connector?.merchants || []).map((merchant) => [merchant.id, merchant.selected]));
       const nextConnector: BrowserConnector = user ? payload.connector : {
         network: networkId, status: "connected", lastTestedAt: new Date().toISOString(),
-        merchants: (payload.merchants || []).map((merchant) => ({ ...merchant, selected: previousSelections.get(merchant.id) ?? merchant.selected ?? true })),
+        merchants: mergeAdvertiserSelections(connector?.merchants || [], payload.merchants || []),
       };
       if (!user) saveBrowserConnector(networkId, nextConnector, scope);
       if (!test) saveSessionCredentials(networkId, credentials);
@@ -116,10 +114,6 @@ export default function NetworkSettingsPage() {
     } finally { setSavingSelection(false); }
   }
 
-  const advertisers = useMemo(() => (connector?.merchants || [])
-    .filter((merchant) => merchant.name.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => a.name.localeCompare(b.name)), [connector, query]);
-  const selectedCount = (connector?.merchants || []).filter((merchant) => merchant.selected).length;
   if (!network && router.isReady) return <PageShell><Panel>Network not found. <Link href="/networks" className="underline">Back to networks</Link></Panel></PageShell>;
   if (!network) return null;
   const connected = connector?.status === "connected";
@@ -150,26 +144,115 @@ export default function NetworkSettingsPage() {
             </Stack>
           </form>
         </Panel>
-        {connected ? <Panel className="p-0">
-          <div className="space-y-4 border-b border-border p-5">
-            <Cluster className="justify-between">
-              <h2 className="text-xl font-semibold">Advertisers</h2>
-              <span className="text-sm">{selectedCount} selected</span>
-            </Cluster>
-            <p className="text-sm">Get links from the advertisers you select.</p>
-            <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" /><Input aria-label="Search advertisers" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search advertisers" className="pl-9" /></div>
-            {selectionError ? <p role="alert" className="text-sm text-red-700">{selectionError}</p> : null}
-            {savingSelection ? <p role="status" className="text-sm">Saving…</p> : null}
-          </div>
-          <div className="divide-y divide-border">
-            {advertisers.map((advertiser) => <label key={advertiser.id} className="flex cursor-pointer items-center gap-3 px-5 py-4 hover:bg-muted/35">
-              <input type="checkbox" checked={Boolean(advertiser.selected)} onChange={() => toggleAdvertiser(advertiser.id)} disabled={loading || savingSelection} className="h-4 w-4 rounded border-border accent-[hsl(var(--primary))] disabled:cursor-not-allowed" />
-              <span className="font-medium">{advertiser.name}</span>
-            </label>)}
-            {!advertisers.length ? <p className="p-5 text-sm">{query ? "No advertisers match your search." : "No advertisers found in this network."}</p> : null}
-          </div>
-        </Panel> : null}
+        {connected && connector.network === networkId ? (
+          <AdvertiserSettings
+            key={`${networkId}:${user?.id ?? "guest"}:${connector.lastTestedAt ?? ""}`}
+            connector={connector}
+            disabled={loading || savingSelection}
+            savingSelection={savingSelection}
+            selectionError={selectionError}
+            onSelect={toggleAdvertiser}
+            getAccessToken={user ? getAccessToken : undefined}
+          />
+        ) : null}
       </>}
     </PageShell>
+  );
+}
+
+async function loadAdvertiserCommissions(network: string, getAccessToken?: Parameters<typeof authFetch>[0]) {
+  const url = `/api/connectors/${network}/commissions`;
+  let response: Response;
+  if (network === TEST_NETWORK.id) response = await fetch(url);
+  else if (getAccessToken) response = await authFetch(getAccessToken, url);
+  else {
+    const auth = getSessionCredentials(network);
+    if (!auth) throw new Error("Reconnect this network to load commission terms.");
+    response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auth }) });
+  }
+  const payload: ApiResult<{ commissions: AdvertiserCommission[] }> = await response.json();
+  if (!payload.ok) throw new Error(payload.error.message);
+  if (!response.ok) throw new Error("Could not load commissions");
+  return payload.commissions;
+}
+
+function AdvertiserSettings({ connector, disabled, savingSelection, selectionError, onSelect, getAccessToken }: {
+  connector: BrowserConnector;
+  disabled: boolean;
+  savingSelection: boolean;
+  selectionError: string;
+  onSelect: (advertiserId: string) => void;
+  getAccessToken?: Parameters<typeof authFetch>[0];
+}) {
+  const { network, merchants } = connector;
+  const [query, setQuery] = useState("");
+  const [commissions, setCommissions] = useState<AdvertiserCommission[] | null>(null);
+  const [commissionError, setCommissionError] = useState("");
+  const showCommissions = Boolean(merchants?.length) && (network === TEST_NETWORK.id || supportsAdvertiserCommissions(network));
+
+  useEffect(() => {
+    if (window.location.hash === "#advertisers") document.getElementById("advertisers")?.focus();
+  }, []);
+  const advertisers = useMemo(() => (merchants || [])
+    .filter((merchant) => merchant.name.toLowerCase().includes(query.toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name)), [merchants, query]);
+  const selectedCount = (merchants || []).filter((merchant) => merchant.selected).length;
+  const commissionByAdvertiser = useMemo(() => {
+    const terms = new Map<string, AdvertiserCommission[]>();
+    for (const commission of commissions || []) {
+      const entries = terms.get(commission.advertiserId) || [];
+      entries.push(commission);
+      terms.set(commission.advertiserId, entries);
+    }
+    return terms;
+  }, [commissions]);
+
+  useEffect(() => {
+    if (!showCommissions) return;
+    let current = true;
+    loadAdvertiserCommissions(network, getAccessToken).then((terms) => {
+      if (current) setCommissions(terms);
+    }).catch((failure) => {
+      if (current) setCommissionError(errorDetails(failure).message || "Could not load commissions");
+    });
+    return () => { current = false; };
+  }, [getAccessToken, network, showCommissions]);
+
+  return (
+    <Panel className="p-0">
+      <div className="space-y-4 border-b border-border p-5">
+        <Cluster className="justify-between">
+          <h2 id="advertisers" tabIndex={-1} className="scroll-mt-4 text-xl font-semibold">Advertisers</h2>
+          <span className="text-sm">{selectedCount} selected</span>
+        </Cluster>
+        <p className="text-sm">Get links from the advertisers you select.</p>
+        <div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" /><Input aria-label="Search advertisers" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search advertisers" className="pl-9" /></div>
+        {commissionError ? <p role="alert" className="text-sm text-red-700">{commissionError}</p> : null}
+        {selectionError ? <p role="alert" className="text-sm text-red-700">{selectionError}</p> : null}
+        {savingSelection ? <p role="status" className="text-sm">Saving…</p> : null}
+      </div>
+      <div className="divide-y divide-border" aria-busy={showCommissions && !commissions && !commissionError}>
+        {advertisers.map((advertiser) => <div key={advertiser.id} className="flex flex-col items-start gap-x-6 gap-y-1 px-5 py-4 hover:bg-muted/35 sm:flex-row sm:justify-between">
+          <label className="flex cursor-pointer items-center gap-3">
+            <input type="checkbox" checked={Boolean(advertiser.selected)} onChange={() => onSelect(advertiser.id)} disabled={disabled} className="h-4 w-4 shrink-0 rounded border-border accent-[hsl(var(--primary))] disabled:cursor-not-allowed" />
+            <span className="font-medium">{advertiser.name}</span>
+          </label>
+          <CommissionTerms programs={commissionByAdvertiser.get(advertiser.id)} />
+        </div>)}
+        {!advertisers.length ? <p className="p-5 text-sm">{query ? "No advertisers match your search." : "No advertisers found in this network."}</p> : null}
+      </div>
+    </Panel>
+  );
+}
+
+function CommissionTerms({ programs }: { programs?: AdvertiserCommission[] }) {
+  if (!programs?.length) return null;
+  return (
+    <div className="min-w-0 max-w-sm break-words pl-7 text-sm sm:pl-0 sm:text-right">
+      {programs.map(({ program, rules }, index) => <div key={`${program}:${index}`}>
+        {programs.length > 1 && program ? <p className="font-medium">{program}</p> : null}
+        {[...new Set(rules)].map((rule, ruleIndex) => <p key={rule}>{index === 0 && ruleIndex === 0 ? "Commission · " : null}{rule}</p>)}
+      </div>)}
+    </div>
   );
 }

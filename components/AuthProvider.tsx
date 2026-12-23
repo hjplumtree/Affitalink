@@ -38,23 +38,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    let mounted = true;
-
     try {
-      const client = getSupabaseBrowserClient();
-      if (!mounted) return undefined;
-      setSupabase(client);
+      setSupabase(getSupabaseBrowserClient());
       setClientError(null);
     } catch (error) {
-      if (!mounted) return undefined;
       setClientError(error instanceof Error ? error : missingClientError);
       setLoading(false);
-      return undefined;
     }
-
-    return () => {
-      mounted = false;
-    };
   }, []);
 
   useEffect(() => {

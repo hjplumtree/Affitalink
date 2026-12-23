@@ -27,6 +27,10 @@ insert into public.coupon_snapshots (
   '2026-10-01T00:00:00Z', '2026-10-31T23:59:59Z', '{"extra":[0,false,{"$":{"lang":"ko"},"_":"정보"}]}'
 );
 \ir ../supabase/migrations/20261016000000_preserve_offer_records.sql
+\ir ../supabase/migrations/20261016010000_save_offer_checks.sql
+\ir ../supabase/migrations/20261222000000_stage_offers.sql
+update public.coupon_snapshots set checked = true, checked_at = '2026-10-16T09:00:00Z' where id = 'old_id';
+\ir ../supabase/migrations/20261222010000_retire_offer_checks.sql
 
 do $$
 declare
@@ -42,7 +46,9 @@ declare
 begin
   select * into original from public.coupon_snapshots where id = 'old_id';
   assert original.source_offer_id = 'group:42', 'migration must preserve colon-containing IDs';
-  assert not original.checked and original.checked_at is null, 'legacy check defaults';
+  assert not original.staged, 'existing links start in the Inbox';
+  assert original.checked and original.checked_at = '2026-10-16T09:00:00Z'::timestamptz, 'migration preserves historical checks';
+  assert to_regprocedure('public.set_offer_checked(text,text,boolean,jsonb)') is null, 'legacy check RPC is removed';
   assert original.raw_json #> '{extra,1}' = 'false'::jsonb, 'migration must preserve raw source';
   assert not has_function_privilege('authenticated', 'public.save_sync_result(jsonb,jsonb,jsonb)', 'EXECUTE'), 'RPC stays server-only';
   assert has_function_privilege('service_role', 'public.save_sync_result(jsonb,jsonb,jsonb)', 'EXECUTE');
@@ -60,11 +66,11 @@ begin
     'created_at', '2026-10-16T10:00:00Z', 'completed_at', '2026-10-16T10:01:00Z'
   );
 
-  -- A check saved after collection started must survive an unchanged upsert.
-  update public.coupon_snapshots set checked = true, checked_at = '2026-10-16T09:00:00Z' where id = 'old_id';
+  -- A selection saved after collection started must survive an upsert.
+  update public.coupon_snapshots set staged = true where id = 'old_id';
   perform public.save_sync_result(connector, run, jsonb_build_array(coupon));
   select * into saved from public.coupon_snapshots where id = 'old_id';
-  assert saved.checked and saved.checked_at = '2026-10-16T09:00:00Z', 'same content must retain latest check';
+  assert saved.staged, 'recollection must retain the selection';
   assert saved.id = original.id and saved.created_at = original.created_at, 'identity and creation time must survive';
   assert saved.description = original.description and saved.raw_json = coupon -> 'raw_json', 'text and full raw round trip';
   assert (select count(*) from public.coupon_snapshots) = 1, 'no duplicate row';
@@ -73,18 +79,20 @@ begin
 
   foreach field in array array['merchant_name','title','description','terms','coupon_code','destination_url','starts_at','ends_at'] loop
     run_number := run_number + 1;
-    update public.coupon_snapshots set checked = true, checked_at = '2026-10-16T09:00:00Z' where id = 'old_id';
     changed := jsonb_set(coupon, array[field], to_jsonb(case when field in ('starts_at','ends_at') then '2026-10-15T00:00:00Z' else 'changed' end));
     perform public.save_sync_result(connector, run || jsonb_build_object('id', 'changed_' || run_number), jsonb_build_array(changed));
     select * into saved from public.coupon_snapshots where id = 'old_id';
-    assert not saved.checked and saved.checked_at is null, 'changed detail must clear check: ' || field;
+    assert saved.staged, 'changed details must preserve the selection: ' || field;
+    assert saved.checked and saved.checked_at = original.checked_at, 'recollection preserves historical checks: ' || field;
+    assert to_jsonb(saved) -> field = changed -> field
+      or (field in ('starts_at', 'ends_at') and (to_jsonb(saved) ->> field)::timestamptz = (changed ->> field)::timestamptz),
+      'changed detail did not save: ' || field;
     perform public.save_sync_result(connector, run || jsonb_build_object('id', 'restore_' || run_number), jsonb_build_array(coupon));
   end loop;
 
-  -- Unknown/failed items must not delete existing rows or overwrite their checks.
-  update public.coupon_snapshots set checked = true, checked_at = '2026-10-16T09:00:00Z' where id = 'old_id';
+  -- An incomplete collection leaves missing links and their selection intact.
   perform public.save_sync_result(connector, run || '{"id":"empty","normalized_count":0}', '[]');
-  assert (select checked from public.coupon_snapshots where id = 'old_id'), 'absent records survive';
+  assert (select staged from public.coupon_snapshots where id = 'old_id'), 'absent records survive';
 
   select count(*) into before_runs from public.sync_runs;
   begin
@@ -94,7 +102,7 @@ begin
   exception when check_violation then null;
   end;
   assert (select title from public.coupon_snapshots where id = 'old_id') = original.title, 'failed transaction rolls back content';
-  assert (select checked from public.coupon_snapshots where id = 'old_id'), 'failed transaction rolls back check reset';
+  assert (select staged from public.coupon_snapshots where id = 'old_id'), 'failed transaction preserves the selection';
   assert (select count(*) from public.sync_runs) = before_runs, 'failed transaction does not add history';
 
   begin
@@ -103,15 +111,13 @@ begin
   exception when raise_exception then
     if sqlerrm <> 'coupon does not belong to this sync' then raise; end if;
   end;
-  raise notice 'PASS: migration, defaults, source identity, check retention/reset, raw/outcomes, no duplicates, rollback, workspace isolation, RPC permissions';
-end;
-$$;
-\ir ../supabase/migrations/20261016010000_save_offer_checks.sql
-\ir offer-checks-postgres.sql
-\ir ../supabase/migrations/20261222000000_stage_offers.sql
 
-do $$
-begin
-  assert not exists (select 1 from public.coupon_snapshots where staged), 'existing links start in the Inbox';
+  perform public.save_sync_result(connector, run || '{"id":"new_link"}', jsonb_build_array(
+    coupon || '{"id":"new_link","logical_key":"cj:9:new_link","staged":true}'
+  ));
+  select * into saved from public.coupon_snapshots where id = 'new_link';
+  assert not saved.staged and not saved.checked and saved.checked_at is null, 'new links start with default selections';
+  raise notice 'PASS: historical checks, stage retention, source identity, raw/outcomes, no duplicates, rollback, workspace isolation, RPC retirement and permissions';
 end;
 $$;
+update public.coupon_snapshots set staged = false where id = 'old_id';

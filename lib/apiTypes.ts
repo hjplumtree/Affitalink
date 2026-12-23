@@ -10,7 +10,7 @@ export type ConnectorAuthBody = { auth?: Credentials };
 export type GuestCollectionBody = ConnectorAuthBody & DateRangeInput & { merchantIds?: string[] };
 export type MerchantSelectionBody = { merchants?: Merchant[] };
 
-export type ApiPayload<T> = T & { error?: ApiError };
+type ApiPayload<T> = T & { error?: ApiError };
 export type ConnectorListPayload = ApiPayload<{ connectors?: BrowserConnector[] }>;
 export type ConnectorPayload = ApiPayload<{ connector: BrowserConnector; merchants?: Merchant[] }>;
 export type OfferListPayload = ApiPayload<{ offers?: SavedOffer[] }>;

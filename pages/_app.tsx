@@ -3,21 +3,19 @@ import { useRouter } from "next/router";
 import Layouts from "../components/Layouts";
 import Navigator from "../components/Navigator";
 import PublicShell from "../components/PublicShell";
-import { getShellForPath } from "../lib/appShells";
 import Head from "next/head";
 import { AuthProvider } from "../components/AuthProvider";
 import "../styles/globals.css";
 
 function MyApp({ Component, pageProps }: AppProps) {
-  const router = useRouter();
-  const shell = getShellForPath(router.pathname);
+  const isLoginPage = useRouter().pathname === "/login";
 
   return (
     <AuthProvider>
       <Head>
         <link rel="icon" href="/logo.svg" />
       </Head>
-      {shell === "public" ? (
+      {isLoginPage ? (
         <PublicShell>
           <Component {...pageProps} />
         </PublicShell>

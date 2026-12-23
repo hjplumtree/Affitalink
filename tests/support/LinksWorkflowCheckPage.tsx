@@ -3,6 +3,7 @@ import { errorDetails } from "../../lib/errorDetails";
 // isolated origin. No network credentials or external requests are used.
 import { useEffect, useRef, useState } from "react";
 import * as workspace from "../../lib/client/browserWorkspace";
+import { readStoredSyncRuns } from "./browserStorageChecks";
 
 const MARKER = "affitalink.links-test";
 const base = {
@@ -33,13 +34,20 @@ export default function LinksWorkflowCheckPage() {
   async function prepare() {
     guard();
     if (localStorage.getItem("affitalink.browser.workspace.v1")) throw new Error("Existing settings: refusing to overwrite");
-    const [rows, runs] = await Promise.all([workspace.listBrowserCoupons(), workspace.listBrowserSyncRuns()]);
+    const rows = await workspace.listBrowserOffers();
+    const runs = await readStoredSyncRuns();
     if (rows.length || runs.length) throw new Error("Existing data: refusing to overwrite");
     localStorage.setItem(MARKER, "owned");
     for (const network of ["cj", "rakuten"] as const) {
       workspace.saveBrowserConnector(network, { status: "connected", merchants: [{ id: "9", name: "Sample Shop", selected: true }, { id: "10", name: "Unselected Shop", selected: false }] });
       workspace.saveSessionCredentials(network, network === "cj" ? { token: "fixture-token", requestor_id: "fixture-company", website_id: "fixture-website" } : { fixture: "fake" });
     }
+    // Older browser workspaces can still contain rows for removed connectors.
+    const removedNetwork = "retired-provider";
+    const retiredOfferId = `${removedNetwork}:9:old`;
+    workspace.saveBrowserConnector(removedNetwork, { status: "connected", merchants: [{ id: "9", name: "Sample Shop", selected: true }] });
+    await workspace.saveBrowserOffers([{ ...base, network: removedNetwork, title: "Retired offer", id: retiredOfferId,
+      logicalKey: retiredOfferId, sourceOfferId: "old", fetchedAt: new Date().toISOString() }]);
     setReady(true);
     setStatus("Prepared");
   }
@@ -66,6 +74,7 @@ export default function LinksWorkflowCheckPage() {
         logicalKey: `${network}:9:fixture-${index}`, title: `${network.toUpperCase()} offer ${index + 1}`,
         fetchedAt: new Date().toISOString(),
         terms: mode === "changed" ? "New terms" : base.terms,
+        ...(mode === "changed" ? { startsAt: "2026-12-21T12:00:00Z", endsAt: network === "cj" ? "2026-12-27T12:00:00Z" : null } : {}),
         ...(mode.startsWith("csv") ? {
           title: mode === "csv-errors" && index < 2 ? `${network.toUpperCase()} invalid ${index}` : `${network.toUpperCase()} offer ${index + 1}`,
           description: '한글, "offer"\r\nSecond line', terms: index === 0 ? base.terms : ["Members, only", "A\nB", 0, false],
@@ -99,13 +108,13 @@ export default function LinksWorkflowCheckPage() {
   }
 
   async function inspect() {
-    const rows = await workspace.listBrowserCoupons();
-    const runs = await workspace.listBrowserSyncRuns();
+    const rows = await workspace.listBrowserOffers();
+    const runs = await readStoredSyncRuns();
     setSaved(JSON.stringify({ count: rows.length, staged: rows.filter((row) => row.staged).map(({ id }) => id), runs: runs.length, requests: calls.current, lastRequest: lastRequest.current, cjSelections: workspace.getBrowserConnector("cj")?.merchants.map(({ id, selected }) => ({ id, selected })) }));
   }
   async function changeBehindPage() {
-    const rows = await workspace.listBrowserCoupons();
-    await workspace.saveBrowserCoupons(rows.map((row) => ({ ...row, terms: "Changed in another tab" })));
+    const rows = await workspace.listBrowserOffers();
+    await workspace.saveBrowserOffers(rows.map((row) => ({ ...row, terms: "Changed in another tab" })));
     setStatus("Stored terms changed; visible page still has old details");
   }
   async function clean() {

@@ -1,8 +1,9 @@
 import type { CollectionExclusion, CollectionFailure, Credentials, DateRange, DateRangeInput, Offer, SourceOffer, StoredConnector, SyncRun, WorkspaceOptions } from "../collectionTypes.ts";
 import { errorDetails } from "../errorDetails.ts";
+import { TEST_NETWORK } from "../networks.ts";
 
 type CollectionResult = {
-  coupons: Offer[];
+  offers: Offer[];
   failures: CollectionFailure[];
   excluded: CollectionExclusion[];
   fetchedCount: number;
@@ -12,7 +13,6 @@ type CollectionResult = {
 import { createHash } from "crypto";
 import {
   createId,
-  getWorkspaceId,
   listSnapshots,
   saveSyncResult,
 } from "./dataStore.ts";
@@ -56,7 +56,7 @@ function validateDateRange(from: unknown, to: unknown): DateRange {
   return { from: validFrom, to: validTo };
 }
 
-function createCouponId(connectorId: string, logicalKey: string) {
+function createOfferId(connectorId: string, logicalKey: string) {
   return `coupon_${createHash("sha256").update(`${connectorId}:${logicalKey}`).digest("hex")}`;
 }
 
@@ -81,18 +81,18 @@ function normalizeOffer(network: string, offer: SourceOffer): Offer {
   };
   if (!normalized.sourceOfferId.trim() || !normalized.merchantId.trim() || !normalized.merchantName.trim() ||
       (!normalized.title.trim() && !normalized.description.trim() && !normalized.couponCode.trim())) {
-    throw new ConnectorError("validation", "Coupon is missing required identity or benefit information");
+    throw new ConnectorError("validation", "Offer is missing required identity or benefit information");
   }
   if (normalized.startsAt && normalized.endsAt && normalized.startsAt > normalized.endsAt) {
-    throw new ConnectorError("validation", "Coupon ends before it starts");
+    throw new ConnectorError("validation", "Offer ends before it starts");
   }
   const logicalKey = `${network}:${normalized.merchantId}:${normalized.sourceOfferId}`;
   return { ...normalized, logicalKey, id: logicalKey };
 }
 
-function isCouponInRange(coupon: Partial<Pick<Offer, "startsAt" | "endsAt">>, from: string | null, to: string | null) {
-  const startsAt = coupon.startsAt ? Date.parse(coupon.startsAt) : NaN;
-  const endsAt = coupon.endsAt ? Date.parse(coupon.endsAt) : NaN;
+function isOfferInRange(offer: Partial<Pick<Offer, "startsAt" | "endsAt">>, from: string | null, to: string | null) {
+  const startsAt = offer.startsAt ? Date.parse(offer.startsAt) : NaN;
+  const endsAt = offer.endsAt ? Date.parse(offer.endsAt) : NaN;
   const fromTime = from ? Date.parse(`${from}T00:00:00Z`) : NaN;
   const toTime = to ? Date.parse(`${to}T23:59:59.999Z`) : NaN;
   if (Number.isFinite(fromTime) && Number.isFinite(endsAt) && endsAt < fromTime) return false;
@@ -100,29 +100,37 @@ function isCouponInRange(coupon: Partial<Pick<Offer, "startsAt" | "endsAt">>, fr
   return true;
 }
 
-async function fetchNormalizedCoupons(network: string, auth: Credentials, merchantIds: string[], options: DateRangeInput & { offerFetcher?: typeof fetchOffers } = {}): Promise<CollectionResult> {
+function requireSelectedAdvertisers(merchantIds: string[]) {
   if (!Array.isArray(merchantIds) || merchantIds.length === 0) {
     throw new ConnectorError("validation", "Select at least one advertiser");
   }
+}
+
+async function fetchNormalizedOffers(network: string, auth: Credentials, merchantIds: string[], options: DateRangeInput & { offerFetcher?: typeof fetchOffers } = {}) {
+  requireSelectedAdvertisers(merchantIds);
   const range = validateDateRange(options.from, options.to);
-  const batch = await (options.offerFetcher || fetchOffers)(network, auth, merchantIds);
+  return collectOffersInRange(network, auth, merchantIds, range, options.offerFetcher);
+}
+
+async function collectOffersInRange(network: string, auth: Credentials, merchantIds: string[], range: DateRange, offerFetcher = fetchOffers): Promise<CollectionResult> {
+  const batch = await offerFetcher(network, auth, merchantIds);
   const failures = [...batch.failures];
   const excluded = [...batch.excluded];
-  const couponsByKey = new Map<string, Offer>();
-  for (const rawCoupon of batch.offers) {
+  const offersByKey = new Map<string, Offer>();
+  for (const rawOffer of batch.offers) {
     try {
-      const coupon = normalizeOffer(network, rawCoupon);
-      if (isCouponInRange(coupon, range.from, range.to)) {
-        couponsByKey.set(coupon.logicalKey, coupon);
+      const offer = normalizeOffer(network, rawOffer);
+      if (isOfferInRange(offer, range.from, range.to)) {
+        offersByKey.set(offer.logicalKey, offer);
       } else {
-        excluded.push({ reason: "outside_date_range", raw: coupon.raw });
+        excluded.push({ reason: "outside_date_range", raw: offer.raw });
       }
     } catch (error) {
-      failures.push(offerFailure(error, "conversion", rawCoupon.raw));
+      failures.push(offerFailure(error, "conversion", rawOffer.raw));
     }
   }
   return {
-    coupons: [...couponsByKey.values()],
+    offers: [...offersByKey.values()],
     failures,
     excluded,
     fetchedCount: batch.fetchedCount,
@@ -130,42 +138,35 @@ async function fetchNormalizedCoupons(network: string, auth: Credentials, mercha
   };
 }
 
-function getScopeWorkspaceId(workspaceId?: string) {
-  return workspaceId || getWorkspaceId();
-}
-
 function createSyncRun(network: string, result: CollectionResult, createdAt = new Date().toISOString()): SyncRun {
   return {
     id: createId("sync"), network,
-    status: result.failures.length ? (result.coupons.length ? "partial_failure" : "failed") : "success",
-    fetchedCount: result.fetchedCount, normalizedCount: result.coupons.length,
+    status: result.failures.length ? (result.offers.length ? "partial_failure" : "failed") : "success",
+    fetchedCount: result.fetchedCount, normalizedCount: result.offers.length,
     partialFailures: result.failures, excluded: result.excluded,
     requestedFrom: result.range.from, requestedTo: result.range.to,
     createdAt, completedAt: new Date().toISOString(),
   };
 }
 
-async function runManualSync(network: unknown, options: WorkspaceOptions & DateRangeInput & { fetchOffers?: typeof fetchOffers } = {}) {
+async function runManualSync(network: unknown, options: WorkspaceOptions & DateRangeInput & { fetchOffers?: typeof fetchOffers }) {
   const requestedRange = validateDateRange(options.from, options.to);
-  const workspaceId = getScopeWorkspaceId(options.workspaceId);
+  if (network === TEST_NETWORK.id) throw new ConnectorError("validation", "Test Network is available in the browser workspace");
+  const { workspaceId } = options;
   const connector = await getConnector(network, { workspaceId });
   const connectorNetwork = connector.network;
   if (!connector.auth) throw new ConnectorError("validation", "Connect this network first");
-  const selectedMerchants = (connector.merchants || []).filter((merchant) => merchant.selected);
+  const merchantIds = connector.merchants.filter((merchant) => merchant.selected).map((merchant) => merchant.id);
   const fetchedAt = new Date().toISOString();
   let result;
   try {
-    result = await fetchNormalizedCoupons(
-      connectorNetwork,
-      connector.auth,
-      selectedMerchants.map((merchant) => merchant.id),
-      { ...requestedRange, offerFetcher: options.fetchOffers }
-    );
+    requireSelectedAdvertisers(merchantIds);
+    result = await collectOffersInRange(connectorNetwork, connector.auth, merchantIds, requestedRange, options.fetchOffers);
   } catch (error) {
     const connectorError = error instanceof ConnectorError ? error : new ConnectorError("transport", errorDetails(error).message || "Fetch failed");
     const failedRun = {
       ...createSyncRun(connectorNetwork, {
-        coupons: [], failures: [offerFailure(connectorError, "collection")],
+        offers: [], failures: [offerFailure(connectorError, "collection")],
         excluded: [], fetchedCount: 0, range: requestedRange,
       }, fetchedAt),
       workspaceId, connectorId: connector.id,
@@ -186,9 +187,9 @@ async function runManualSync(network: unknown, options: WorkspaceOptions & DateR
   }
 
   const syncRun = { ...createSyncRun(connectorNetwork, result, fetchedAt), workspaceId, connectorId: connector.id };
-  const snapshots = result.coupons.map((coupon) => ({
-    ...coupon,
-    id: createCouponId(connector.id, coupon.logicalKey), workspaceId, connectorId: connector.id,
+  const snapshots = result.offers.map((offer) => ({
+    ...offer,
+    id: createOfferId(connector.id, offer.logicalKey), workspaceId, connectorId: connector.id,
     lastSeenAt: fetchedAt, updatedAt: fetchedAt,
   }));
   const connectorUpdate: StoredConnector = {
@@ -205,16 +206,16 @@ async function runManualSync(network: unknown, options: WorkspaceOptions & DateR
   return syncRun;
 }
 
-async function getOffers({ network, status = "active", workspaceId }: WorkspaceOptions & { network?: string; status?: string } = {}) {
-  return (await listSnapshots({ workspaceId: getScopeWorkspaceId(workspaceId), network, status }))
+async function getOffers({ network, status = "active", workspaceId }: WorkspaceOptions & { network?: string; status?: string }) {
+  return (await listSnapshots({ workspaceId, network, status }))
     .sort((left, right) => Date.parse(right.updatedAt ?? "") - Date.parse(left.updatedAt ?? ""));
 }
 
 export {
   createSyncRun,
-  fetchNormalizedCoupons,
+  fetchNormalizedOffers,
   getOffers,
-  isCouponInRange,
+  isOfferInRange,
   normalizeOffer,
   runManualSync,
 };

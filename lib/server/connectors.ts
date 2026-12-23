@@ -1,5 +1,6 @@
 import type { Advertiser, CollectionFailure, Connector, Credentials, Merchant, StoredConnector, WorkspaceOptions } from "../collectionTypes.ts";
 import { errorDetails } from "../errorDetails.ts";
+import { getNetwork, mergeAdvertiserSelections, NETWORKS, TEST_NETWORK } from "../networks.ts";
 
 type CjAdvertisersXml = { "cj-api": { advertisers: { advertiser?: { "advertiser-id": string[]; "advertiser-name": string[] }[] }[] } };
 type CjOffersXml = { "cj-api"?: { links?: { $?: Record<string, string>; link?: unknown[] }[] } };
@@ -11,6 +12,7 @@ import { createHash } from "crypto";
 import { decryptObject, encryptObject } from "./crypto.ts";
 import { ConnectorError } from "./connectorError.ts";
 import { mapOfferBatch, offerFailure, readText, firstText } from "./offerBatch.ts";
+import { getTestOffers, TEST_ADVERTISERS } from "./testNetwork.ts";
 import {
   fetchEbayAdvertisers,
   fetchEbayOffers,
@@ -18,87 +20,23 @@ import {
 import {
   createId,
   findConnectorByNetwork,
-  getWorkspaceId,
   listConnectors as listStoredConnectors,
   replaceAdvertiserSelections,
   upsertConnector,
 } from "./dataStore.ts";
 
-const CONNECTOR_FIELDS = {
-  cj: ["token", "requestor_id", "website_id"],
-  rakuten: ["client_id", "client_secret", "sid"],
-  impact: ["account_sid", "auth_token"],
-  ebay: ["client_id", "client_secret", "marketplace_id", "delivery_country"],
-  testnet: ["test_token_77777", "test_sid_77777"],
-};
-
-export function getTestNetworkCredentials(network: unknown): Credentials {
-  if (network !== "testnet") throw new ConnectorError("validation", "Test mode is only available for Test Network");
-  return Object.fromEntries(CONNECTOR_FIELDS.testnet.map((field) => [field, "77777"]));
-}
-
-type ConnectorNetwork = keyof typeof CONNECTOR_FIELDS;
+type ConnectorNetwork = keyof typeof NETWORKS | typeof TEST_NETWORK.id;
 
 function requireSupportedNetwork(network: unknown): asserts network is ConnectorNetwork {
-  if (typeof network !== "string" || !Object.hasOwn(CONNECTOR_FIELDS, network)) {
+  if (typeof network !== "string" || (network !== TEST_NETWORK.id && !getNetwork(network))) {
     throw new ConnectorError("validation", `Unsupported connector: ${network}`);
   }
 }
 
-const TEST_ADVERTISERS = [
-  { id: "42680", name: "24S" },
-  { id: "5338367", name: "Agoda" },
-  { id: "4529306", name: "Forever 21" },
-  { id: "13816", name: "Saks Fifth Avenue" },
-  { id: "40584", name: "Yoox" },
-];
-
-const TEST_OFFERS = [
-  {
-    sourceOfferId: "1",
-    merchantId: "13816",
-    merchantName: "Saks Fifth Avenue",
-    title: "Spring Sale",
-    description: "Spring Sale: Up to 30% OFF select kids styles.",
-    couponCode: "",
-    destinationUrl: "https://example.com/?offer=saks-spring-sale",
-    sourceUrl: "https://testnet.example/saks/spring-sale",
-    startsAt: "",
-    endsAt: "",
-    raw: { source: "testnet", offerId: "1" },
-  },
-  {
-    sourceOfferId: "2",
-    merchantId: "4529306",
-    merchantName: "Forever 21",
-    title: "Extra 40% Off Sale",
-    description: "Use code EXTRA40 at checkout.",
-    couponCode: "EXTRA40",
-    destinationUrl: "https://example.com/?offer=forever21-extra40",
-    sourceUrl: "https://testnet.example/forever21/extra40",
-    startsAt: "",
-    endsAt: "",
-    raw: { source: "testnet", offerId: "2" },
-  },
-  {
-    sourceOfferId: "3",
-    merchantId: "42680",
-    merchantName: "24S",
-    title: "15% OFF ON YOUR FIRST PURCHASE",
-    description: "24S first purchase offer.",
-    couponCode: "15FIRST",
-    destinationUrl: "https://example.com/?offer=24s-first-order",
-    sourceUrl: "https://testnet.example/24s/first-order",
-    startsAt: "",
-    endsAt: "",
-    raw: { source: "testnet", offerId: "3" },
-  },
-];
-
-function buildEmptyConnector(network: ConnectorNetwork): Connector {
+function buildEmptyConnector(network: ConnectorNetwork, workspaceId: string): Connector {
   return {
     id: createId(`connector_${network}`),
-    workspaceId: getWorkspaceId(),
+    workspaceId,
     network,
     auth: null,
     merchants: [],
@@ -111,17 +49,11 @@ function buildEmptyConnector(network: ConnectorNetwork): Connector {
   };
 }
 
-function getScopeWorkspaceId(workspaceId?: string) {
-  return workspaceId || getWorkspaceId();
-}
-
-function requireFields(network: unknown, auth: Credentials): asserts network is ConnectorNetwork {
+export function requireFields(network: unknown, auth: Credentials): asserts network is ConnectorNetwork {
   requireSupportedNetwork(network);
-  const fields = CONNECTOR_FIELDS[network];
-
-  for (const field of fields) {
-    if (!auth?.[field]) {
-      throw new ConnectorError("validation", `Missing ${field}`);
+  for (const { key } of getNetwork(network)?.fields ?? []) {
+    if (!auth?.[key]) {
+      throw new ConnectorError("validation", `Missing ${key}`);
     }
   }
 
@@ -135,17 +67,11 @@ function requireFields(network: unknown, auth: Credentials): asserts network is 
   }
 }
 
-async function getConnector(network: unknown, options: WorkspaceOptions = {}): Promise<Connector> {
+async function getConnector(network: unknown, { workspaceId }: WorkspaceOptions): Promise<Connector> {
   requireSupportedNetwork(network);
-  const workspaceId = getScopeWorkspaceId(options.workspaceId);
   const connector = await findConnectorByNetwork(workspaceId, network);
 
-  if (!connector) {
-    return {
-      ...buildEmptyConnector(network),
-      workspaceId,
-    };
-  }
+  if (!connector) return buildEmptyConnector(network, workspaceId);
 
   return {
     ...connector,
@@ -153,16 +79,12 @@ async function getConnector(network: unknown, options: WorkspaceOptions = {}): P
   };
 }
 
-async function persistConnector(network: unknown, updater: (current: Connector) => Connector, options: WorkspaceOptions = {}) {
-  requireSupportedNetwork(network);
-  const workspaceId = getScopeWorkspaceId(options.workspaceId);
+async function persistConnector(network: unknown, updater: (current: Connector) => Connector, { workspaceId }: WorkspaceOptions) {
   const current = await getConnector(network, { workspaceId });
   const updated = updater(current);
   const authChanged = updated.auth !== current.auth;
   const persisted = await upsertConnector({
     ...updated,
-    workspaceId,
-    network,
     authEncrypted: authChanged
       ? (updated.auth ? encryptObject(updated.auth) : null)
       : current.authEncrypted,
@@ -194,10 +116,10 @@ async function requestXml(url: string, headers: HeadersInit = {}) {
   return response.text();
 }
 
-async function requestJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
+export async function requestJson<T>(url: string, headers: Record<string, string> = {}, request: Omit<RequestInit, "headers"> = {}): Promise<T> {
   let response;
   try {
-    response = await fetch(url, { headers: { Accept: "application/json", ...headers } });
+    response = await fetch(url, { ...request, headers: { Accept: "application/json", ...headers } });
   } catch (error) {
     throw new ConnectorError("transport", "Could not reach connector", { cause: errorDetails(error).message });
   }
@@ -215,7 +137,7 @@ function impactAuthorization(auth: Credentials) {
   return `Basic ${Buffer.from(`${auth.account_sid}:${auth.auth_token}`).toString("base64")}`;
 }
 
-async function fetchRakutenToken(auth: Credentials) {
+export async function fetchRakutenToken(auth: Credentials, signal?: AbortSignal) {
   const tokenKey = Buffer.from(`${auth.client_id}:${auth.client_secret}`).toString("base64");
   let response;
   try {
@@ -226,6 +148,7 @@ async function fetchRakutenToken(auth: Credentials) {
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: `scope=${auth.sid}`,
+      signal,
     });
   } catch (error) {
     throw new ConnectorError("transport", "Could not reach Rakuten token service", {
@@ -249,12 +172,7 @@ async function fetchRakutenToken(auth: Credentials) {
 async function fetchAdvertisers(network: unknown, auth: Credentials): Promise<Advertiser[]> {
   requireFields(network, auth);
 
-  if (network === "testnet") {
-    if (Object.values(auth).every((value) => value === "77777")) {
-      return TEST_ADVERTISERS;
-    }
-    throw new ConnectorError("auth", "Invalid test connector credentials");
-  }
+  if (network === TEST_NETWORK.id) return TEST_ADVERTISERS;
 
   if (network === "cj") {
     const xml = await requestXml(
@@ -436,13 +354,7 @@ async function fetchRakutenOffers(auth: Credentials, merchantIds: string[]) {
 async function fetchOffers(network: unknown, auth: Credentials, merchantIds: string[]) {
   requireFields(network, auth);
 
-  if (network === "testnet") {
-    if (!Object.values(auth).every((value) => value === "77777")) {
-      throw new ConnectorError("auth", "Invalid test connector credentials");
-    }
-
-    return mapOfferBatch(TEST_OFFERS.filter((offer) => merchantIds.includes(offer.merchantId)), (offer) => offer);
-  }
+  if (network === TEST_NETWORK.id) return mapOfferBatch(getTestOffers(merchantIds), (offer) => offer);
 
   if (network === "cj") {
     return fetchCjOffers(auth, merchantIds);
@@ -482,23 +394,14 @@ async function fetchOffers(network: unknown, auth: Credentials, merchantIds: str
   throw new ConnectorError("validation", "Unsupported connector");
 }
 
-function mergeMerchantSelections(previousMerchants: Merchant[], fetchedMerchants: Advertiser[]): Merchant[] {
-  const previousMap = new Map((previousMerchants || []).map((entry) => [entry.id, entry]));
-  return fetchedMerchants
-    .sort((left, right) => left.name.localeCompare(right.name))
-    .map((merchant) => ({
-      id: merchant.id,
-      name: merchant.name,
-      selected: previousMap.get(merchant.id)?.selected ?? true,
-    }));
-}
-
-async function connectAndFetchMerchants(network: unknown, auth: Credentials, options: WorkspaceOptions = {}) {
-  const merchants = await fetchAdvertisers(network, auth);
+async function connectAndFetchMerchants(network: unknown, auth: Credentials, options: WorkspaceOptions) {
+  if (network === TEST_NETWORK.id) throw new ConnectorError("validation", "Test Network is available in the browser workspace");
+  const advertisers = await fetchAdvertisers(network, auth);
+  const merchants = [...advertisers].sort((left, right) => left.name.localeCompare(right.name));
   return persistConnector(network, (current) => ({
     ...current,
     auth,
-    merchants: mergeMerchantSelections(current.merchants, merchants),
+    merchants: mergeAdvertiserSelections(current.merchants || [], merchants),
     status: "connected",
     syncStatus: current.syncStatus || "idle",
     lastTestedAt: new Date().toISOString(),
@@ -506,11 +409,8 @@ async function connectAndFetchMerchants(network: unknown, auth: Credentials, opt
   }), options);
 }
 
-async function saveMerchants(network: unknown, merchants: Merchant[], options: WorkspaceOptions = {}) {
-  requireSupportedNetwork(network);
-  const connector = await getConnector(network, {
-    workspaceId: getScopeWorkspaceId(options.workspaceId),
-  });
+async function saveMerchants(network: unknown, merchants: Merchant[], options: WorkspaceOptions) {
+  const connector = await getConnector(network, options);
   return replaceAdvertiserSelections({
     ...connector,
     merchants: (merchants || []).map((merchant) => ({
@@ -521,7 +421,7 @@ async function saveMerchants(network: unknown, merchants: Merchant[], options: W
   });
 }
 
-async function resetConnector(network: unknown, options: WorkspaceOptions = {}) {
+async function resetConnector(network: unknown, options: WorkspaceOptions) {
   return persistConnector(network, (current) => ({
     ...current,
     auth: null,
@@ -532,28 +432,22 @@ async function resetConnector(network: unknown, options: WorkspaceOptions = {}) 
   }), options);
 }
 
-async function listConnectors(options: WorkspaceOptions = {}) {
-  const connectors = await listStoredConnectors(getScopeWorkspaceId(options.workspaceId));
+async function listConnectors({ workspaceId }: WorkspaceOptions) {
+  const connectors = await listStoredConnectors(workspaceId);
   return connectors.map(connectorSummary);
 }
 
-function connectorSummary(connector: StoredConnector & { auth?: Credentials | null }) {
+function connectorSummary(connector: StoredConnector) {
   return {
     id: connector.id,
     network: connector.network,
-    hasCredentials: Boolean(connector.auth || connector.authEncrypted),
     merchants: connector.merchants || [],
     status: connector.status || "not_connected",
-    syncStatus: connector.syncStatus || "idle",
     lastTestedAt: connector.lastTestedAt || null,
-    lastSyncAt: connector.lastSyncAt || null,
-    lastSuccessfulSyncAt: connector.lastSuccessfulSyncAt || null,
-    lastError: connector.lastError || null,
   };
 }
 
 export {
-  CONNECTOR_FIELDS,
   ConnectorError,
   connectAndFetchMerchants,
   connectorSummary,
@@ -561,8 +455,6 @@ export {
   fetchOffers,
   getConnector,
   listConnectors,
-  persistConnector,
-  requireSupportedNetwork,
   resetConnector,
   saveMerchants,
 };

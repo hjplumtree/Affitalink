@@ -2,6 +2,7 @@ export type Credentials = Record<string, string>;
 
 export type Advertiser = { id: string; name: string };
 export type Merchant = Advertiser & { selected: boolean };
+export type AdvertiserCommission = { advertiserId: string; program: string; rules: string[] };
 
 export type CollectionFailure = {
   stage: "collection" | "conversion";
@@ -20,7 +21,7 @@ export type CollectionExclusion = {
 export type DateRange = { from: string | null; to: string | null };
 export type DateRangeInput = { from?: unknown; to?: unknown };
 
-export type BenefitContent = {
+type BenefitContent = {
   network: string;
   merchantId: string;
   merchantName: string;
@@ -46,8 +47,6 @@ export type Offer = BenefitContent & {
 
 export type SavedOffer = Offer & {
   staged: boolean;
-  checked: boolean;
-  checkedAt: string | null;
   workspaceId?: string;
   connectorId?: string;
   fetchedAt?: string;
@@ -70,28 +69,26 @@ export type SyncRun = {
   completedAt: string;
 };
 
-export type WorkspaceOptions = { workspaceId?: string };
+export type WorkspaceOptions = { workspaceId: string };
 
 export type BrowserConnector = {
   network: string;
   status: string;
   merchants: Merchant[];
   id?: string;
-  hasCredentials?: boolean;
-  syncStatus?: SyncRun["status"] | "idle";
   lastTestedAt?: string | null;
-  lastSyncAt?: string | null;
-  lastSuccessfulSyncAt?: string | null;
-  lastError?: { type?: string; message?: string } | null;
 };
 
 export type StoredConnector = BrowserConnector & {
   id: string;
   workspaceId: string;
   authEncrypted?: string | null;
+  syncStatus?: SyncRun["status"] | "idle";
+  lastSyncAt?: string | null;
+  lastSuccessfulSyncAt?: string | null;
+  lastError?: { type?: string; message?: string } | null;
 };
 
 export type Connector = StoredConnector & { auth: Credentials | null };
 
-export type CheckInput = { id: string; checked: boolean; expected: BenefitContent };
 export type StageInput = { id: string; staged: boolean };

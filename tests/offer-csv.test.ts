@@ -27,7 +27,7 @@ const offer = {
   id: "cj:9:42", network: "cj", merchantName: "상점", title: 'Sale, "특가"',
   description: "First\r\nSecond\nThird", terms: "", couponCode: "Save-000",
   startsAt: "2026-10-01T09:00:00+09:00", endsAt: null,
-  destinationUrl: "https://example.com/?a=1&b=2", checked: false, checkedAt: null,
+  destinationUrl: "https://example.com/?a=1&b=2", staged: false,
   raw: { title: "Do not remap", terms: "Must not fill the empty terms" },
 };
 
@@ -56,7 +56,7 @@ test("column config selects, reorders, renames and formats without changing save
   const before = structuredClone(row);
   const config: CsvColumn[] = [
     { field: "terms", header: 'Conditions, "all"\nitems', format: (value) => { assert.ok(Array.isArray(value)); return value.reverse(); } },
-    { field: "checked", header: "Reviewed", format: (value) => value ? "Yes" : "No" },
+    { field: "staged", header: "Selected", format: (value) => value ? "Yes" : "No" },
     { field: "title", header: "Name" },
   ];
   const rows = parseCsv(buildOfferCsv([row], config).csv);
@@ -66,8 +66,8 @@ test("column config selects, reorders, renames and formats without changing save
   assert.equal(OFFER_CSV_COLUMNS.length, 9);
 });
 
-test("the default CSV excludes stage and legacy review metadata", () => {
-  const selected = { ...offer, staged: true, checked: true, checkedAt: "2026-10-17T03:12:34.567-04:00" };
+test("the default CSV excludes stage metadata", () => {
+  const selected = { ...offer, staged: true };
   assert.equal(buildOfferCsv([selected]).csv, buildOfferCsv([offer]).csv);
 });
 

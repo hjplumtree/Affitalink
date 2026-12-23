@@ -1,17 +1,17 @@
-import type { SavedOffer } from "../../lib/collectionTypes";
-import { errorDetails } from "../../lib/errorDetails";
+import type { SavedOffer } from "../lib/collectionTypes";
+import { errorDetails } from "../lib/errorDetails";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, ExternalLink, Search } from "lucide-react";
-import { useAuth } from "../../components/AuthProvider";
-import { Cluster, PageHeader, PageShell, Panel } from "../../components/primitives";
-import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
-import { collectWorkspaceLinks, updateLinkStage, useWorkspaceLinks } from "../../lib/client/linksWorkspace";
-import { buildOfferCsv } from "../../lib/offerCsv.ts";
-import { localDateInput as dateInput } from "../../lib/localDate.ts";
-import { networkName } from "../../lib/networks";
+import { useAuth } from "../components/AuthProvider";
+import { Cluster, PageHeader, PageShell, Panel } from "../components/primitives";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { collectWorkspaceLinks, updateLinkStage, useWorkspaceLinks } from "../lib/client/linksWorkspace";
+import { buildOfferCsv } from "../lib/offerCsv.ts";
+import { localDateInput as dateInput } from "../lib/localDate.ts";
+import { networkName } from "../lib/networks";
 
 const PAGE_SIZE = 50;
 const ALL_NETWORKS = "all";
@@ -66,7 +66,7 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   const getAccessToken = auth.user ? auth.getAccessToken : undefined;
   const workspace = useWorkspaceLinks(getAccessToken, router.isReady && !auth.loading);
   const [networkFilter, setNetworkFilter] = useState<string | null>(null);
-  const [showStaged, setShowStaged] = useState(false);
+  const showStaged = router.query.view === "staged";
   const [advertiserFilter, setAdvertiserFilter] = useState("");
   const [query, setQuery] = useState("");
   const [from, setFrom] = useState(() => dateInput());
@@ -176,15 +176,20 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
 
   function changeNetworkFilter(nextNetwork: string) {
     setNetworkFilter(nextNetwork);
-    if (router.query.network) void router.replace({ pathname: router.pathname }, undefined, { shallow: true });
+    if (router.query.network) {
+      void router.replace({ pathname: router.pathname, query: showStaged ? { view: "staged" } : {} }, undefined, { shallow: true, scroll: false });
+    }
     setAdvertiserFilter("");
     resetResultsPage();
   }
 
   function changeStageView(staged: boolean) {
     if (showStaged === staged) return;
-    setShowStaged(staged);
     clearResultFilters();
+    const query = { ...router.query };
+    if (staged) query.view = "staged";
+    else delete query.view;
+    void router.replace({ pathname: router.pathname, query }, undefined, { shallow: true, scroll: false });
   }
 
   const networkSelect = (
@@ -278,10 +283,10 @@ function OffersTable({ offers, showStaged, disabled, savingStage, stageError, on
 
   return (
     <div className="isolate overflow-x-auto scroll-pr-28">
-      <table className="w-full min-w-[820px] text-left text-sm" aria-label={showStaged ? "Staged" : "Inbox"}>
+      <table className="w-full min-w-[880px] text-left text-sm" aria-label={showStaged ? "Staged" : "Inbox"}>
         <thead className="bg-muted/60 text-xs">
           <tr>
-            {["Link", "Advertiser", "Description", "Code", "Active dates"].map((heading) => <th key={heading} scope="col" className="px-4 py-3 font-semibold">{heading}</th>)}
+            {["Link", "Advertiser", "Description", "Code", "Start date", "End date"].map((heading) => <th key={heading} scope="col" className="px-4 py-3 font-semibold">{heading}</th>)}
             <th scope="col" className="sticky right-0 z-10 w-28 min-w-28 border-l border-border bg-muted px-4 py-3 font-semibold">Action</th>
           </tr>
         </thead>
@@ -305,10 +310,11 @@ function OffersTable({ offers, showStaged, disabled, savingStage, stageError, on
                   {!offer.title && !offer.description && !offer.terms ? "—" : null}
                 </td>
                 <td className="w-24 break-words px-4 py-4">{offer.couponCode ? <code className="rounded bg-accent px-1.5 py-0.5 text-xs font-semibold text-accent-foreground">{offer.couponCode}</code> : "—"}</td>
-                <td className="w-36 px-4 py-4 text-xs">
-                  {offer.startsAt ? <p>From {formatDate(offer.startsAt)}</p> : null}
-                  {offer.endsAt ? <p className={offer.startsAt ? "mt-1" : undefined}>Until {formatDate(offer.endsAt)}</p> : null}
-                  {!offer.startsAt && !offer.endsAt ? "—" : null}
+                <td className="w-28 whitespace-nowrap px-4 py-4 text-xs">
+                  {offer.startsAt ? <time dateTime={offer.startsAt}>{formatDate(offer.startsAt)}</time> : null}
+                </td>
+                <td className="w-28 whitespace-nowrap px-4 py-4 text-xs">
+                  {offer.endsAt ? <time dateTime={offer.endsAt}>{formatDate(offer.endsAt)}</time> : null}
                 </td>
                 <td className="sticky right-0 z-10 w-28 min-w-28 border-l border-border bg-card px-4 py-4">
                   <Button size="sm" variant="outline" className="px-3" disabled={disabled} aria-busy={pending} aria-label={`${action}: ${offerName}`} onClick={() => onStage(offer)}>

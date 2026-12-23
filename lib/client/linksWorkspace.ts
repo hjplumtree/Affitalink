@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import type { CollectionPayload, ConnectorListPayload, OfferListPayload, OfferPayload } from "../apiTypes";
 import type { BrowserConnector, SavedOffer, StageInput, SyncRun } from "../collectionTypes";
 import { errorDetails } from "../errorDetails";
-import { networkName, TEST_NETWORK } from "../networks";
+import { getNetwork, networkName, TEST_NETWORK } from "../networks";
 import { authFetch } from "./authFetch";
-import { getSessionCredentials, listBrowserConnectors, listBrowserCoupons, saveBrowserCoupons, setBrowserCouponStaged } from "./browserWorkspace";
+import { getSessionCredentials, listBrowserConnectors, listBrowserOffers, saveBrowserOffers, setBrowserOfferStaged } from "./browserWorkspace";
 
 type AccessToken = Parameters<typeof authFetch>[0];
 type BrowserScope = "workspace" | "test";
@@ -33,14 +33,13 @@ async function readAccountLinks(getAccessToken: AccessToken): Promise<WorkspaceL
 
 async function readBrowserLinks(scope: BrowserScope): Promise<WorkspaceLinks> {
   const connectors = listBrowserConnectors(scope);
-  const offers = connectors.some(({ status }) => status === "connected") ? await listBrowserCoupons(scope) : [];
+  const offers = connectors.some(({ status }) => status === "connected") ? await listBrowserOffers(scope) : [];
   return { connectors, offers };
 }
 
 function activeLinks({ connectors, offers }: WorkspaceLinks, scope: BrowserScope): WorkspaceLinks {
-  // Read Test Network only from its browser store, even for old account records.
-  const connected = connectors.filter((connector) => (
-    connector.status === "connected" && (connector.network === TEST_NETWORK.id) === (scope === "test")
+  const connected = connectors.filter(({ status, network }) => (
+    status === "connected" && (scope === "test" ? network === TEST_NETWORK.id : getNetwork(network))
   ));
   const selectedMerchants = new Map(connected.map(({ network, merchants }) => [
     network, new Set((merchants || []).filter(({ selected }) => selected).map(({ id }) => id)),
@@ -69,24 +68,19 @@ export function useWorkspaceLinks(getAccessToken: AccessToken | undefined, ready
   const [data, setData] = useState(emptyWorkspace);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback((signal?: AbortSignal) => readWorkspaceLinks(getAccessToken).then(
-    (workspace) => {
-      if (signal?.aborted) return;
+  const load = useCallback((isCurrent: () => boolean = () => true) => readWorkspaceLinks(getAccessToken)
+    .catch((failure: unknown) => ({ ...emptyWorkspace, error: errorDetails(failure).message || "Could not load links." }))
+    .then((workspace) => {
+      if (!isCurrent()) return;
       setData(workspace);
       setLoading(false);
-    },
-    (failure: unknown) => {
-      if (signal?.aborted) return;
-      setData({ ...emptyWorkspace, error: errorDetails(failure).message || "Could not load links." });
-      setLoading(false);
-    },
-  ), [getAccessToken]);
+    }), [getAccessToken]);
 
   useEffect(() => {
     if (!ready) return;
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    let current = true;
+    void load(() => current);
+    return () => { current = false; };
   }, [load, ready]);
 
   const reload = useCallback(() => {
@@ -116,7 +110,7 @@ async function requestCollection(source: LinksSource, connector: BrowserConnecto
   const credentials = test ? undefined : getSessionCredentials(network);
   if (!test && !credentials) throw new Error("Reconnect in Networks to get links.");
   const merchantIds = (connector.merchants || []).filter((merchant) => merchant.selected).map((merchant) => merchant.id);
-  return fetch(`/api/guest/fetch/${network}${test ? "?test=1" : ""}`, {
+  return fetch(`/api/guest/fetch/${network}`, {
     ...request,
     body: JSON.stringify({ auth: credentials, merchantIds, ...dates }),
   });
@@ -128,7 +122,7 @@ async function collectNetwork(source: LinksSource, connector: BrowserConnector, 
   const run = payload.syncRun;
   // Persist any returned links and the outcome together, even on failure.
   if (!source.getAccessToken && run) {
-    try { await saveBrowserCoupons(payload.coupons || [], [run], source.scope); }
+    try { await saveBrowserOffers(payload.coupons || [], [run], source.scope); }
     catch { throw new Error("Could not save links. Try again."); }
   }
   if (!response.ok) throw new Error(payload.error?.message || "Could not get links.");
@@ -170,7 +164,7 @@ export async function collectWorkspaceLinks(getAccessToken: AccessToken | undefi
 
 export async function updateLinkStage(getAccessToken: AccessToken | undefined, network: string, input: StageInput) {
   const source = sourceForNetwork(network, getAccessToken);
-  if (!source.getAccessToken) return setBrowserCouponStaged(input, source.scope);
+  if (!source.getAccessToken) return setBrowserOfferStaged(input, source.scope);
   const response = await authFetch(source.getAccessToken, "/api/offers", {
     method: "PATCH", headers: jsonHeaders, body: JSON.stringify(input),
   });

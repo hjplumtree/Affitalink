@@ -1,11 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Merchant, SavedOffer, StoredConnector, SyncRun } from "../collectionTypes.ts";
-import { createClient } from "@supabase/supabase-js";
-import { checkError, readOfferRecord, validateCheckInput, validateStageInput } from "../offerRecord.ts";
+import { offerError, readOfferRecord, validateStageInput } from "../offerRecord.ts";
+import { getSupabaseServerClient } from "./supabase.ts";
 
 export type StoreClient = Pick<SupabaseClient, "from" | "rpc">;
-let client: SupabaseClient | undefined;
 let testClient: StoreClient | undefined;
+const PAGE_SIZE = 1000;
 
 type ConnectorRow = {
   id: string; workspace_id: string; network: string; auth_encrypted: string | null;
@@ -19,15 +19,12 @@ type SnapshotRow = {
   source_offer_id: string; merchant_id: string; merchant_name: string; title: string; description: string;
   coupon_code: string; destination_url: string; source_url: string; starts_at: string | null; ends_at: string | null;
   terms: string; raw_json: string | SavedOffer["raw"]; status: string;
-  last_seen_at: string | null; updated_at: string; created_at: string; checked: boolean; checked_at: string | null;
+  last_seen_at: string | null; updated_at: string; created_at: string;
   staged?: boolean;
 };
 
-type SyncRunRow = {
-  id: string; workspace_id: string; connector_id: string; network: string; status: SyncRun["status"];
-  fetched_count: number; normalized_count: number;
-  partial_failures_json: string | SyncRun["partialFailures"]; excluded_json: string | SyncRun["excluded"];
-  requested_from: string | null; requested_to: string | null; created_at: string; completed_at: string;
+type AdvertiserSelectionRow = {
+  connector_id: string; advertiser_id: string; advertiser_name: string; selected: boolean;
 };
 
 type WorkspaceRun = SyncRun & { workspaceId: string; connectorId: string };
@@ -44,46 +41,21 @@ function parseJson<T>(value: T | string, fallback: T): T {
   }
 }
 
-function requireEnv(name: string) {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`Missing required Supabase env: ${name}`);
-  }
-  return value;
-}
-
-function getSupabaseServerKey() {
-  return (
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    requireEnv("SUPABASE_SECRET_KEY")
-  );
-}
-
 function getClient() {
-  if (testClient) return testClient;
-  if (client) return client;
-  client = createClient(
-    requireEnv("SUPABASE_URL"),
-    getSupabaseServerKey(),
-    {
-      auth: { persistSession: false, autoRefreshToken: false },
-    }
-  );
-  return client;
+  return testClient ?? getSupabaseServerClient(process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
 function setSupabaseClientForTests(nextClient?: StoreClient) {
   testClient = nextClient;
 }
 
-function mapConnectorRow(row: ConnectorRow): StoredConnector {
+function mapConnectorRow(row: ConnectorRow, merchants: Merchant[]): StoredConnector {
   return {
     id: row.id,
     workspaceId: row.workspace_id,
     network: row.network,
     authEncrypted: row.auth_encrypted,
-    merchants: [],
+    merchants,
     status: row.status,
     syncStatus: row.sync_status,
     lastTestedAt: row.last_tested_at,
@@ -117,8 +89,6 @@ function mapSnapshotRow(row: SnapshotRow): SavedOffer {
     updatedAt: row.updated_at,
     createdAt: row.created_at,
     staged: row.staged,
-    checked: row.checked,
-    checkedAt: row.checked_at,
   });
 }
 
@@ -197,15 +167,28 @@ async function findConnectorByNetwork(workspaceId: string, network: string) {
     .maybeSingle();
   assertNoError(result, "Could not fetch connector");
   if (!result.data) return null;
-  const connector = mapConnectorRow(result.data);
-  const selections = await listAdvertiserSelections(connector.id);
-  return { ...connector, merchants: selections.length ? selections : connector.merchants };
+  const row: ConnectorRow = result.data;
+  const selections = await listAdvertiserSelections(workspaceId, row.id);
+  return mapConnectorRow(row, selections.get(row.id) ?? []);
 }
 
-async function listAdvertiserSelections(connectorId: string): Promise<Merchant[]> {
-  const result = await getClient().from("advertiser_selections").select("*").eq("connector_id", connectorId).order("advertiser_name");
-  assertNoError(result, "Could not list advertiser selections");
-  return (result.data || []).map((row: { advertiser_id: string; advertiser_name: string; selected: boolean }) => ({ id: row.advertiser_id, name: row.advertiser_name, selected: row.selected }));
+async function listAdvertiserSelections(workspaceId: string, connectorId?: string) {
+  const selections = new Map<string, Merchant[]>();
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    let query = getClient().from("advertiser_selections")
+      .select("connector_id, advertiser_id, advertiser_name, selected")
+      .eq("workspace_id", workspaceId);
+    if (connectorId) query = query.eq("connector_id", connectorId);
+    const result = await query.order("advertiser_name").order("id").range(offset, offset + PAGE_SIZE - 1);
+    assertNoError(result, "Could not list advertiser selections");
+    const rows: AdvertiserSelectionRow[] = result.data ?? [];
+    for (const row of rows) {
+      const merchants = selections.get(row.connector_id) ?? [];
+      merchants.push({ id: row.advertiser_id, name: row.advertiser_name, selected: row.selected });
+      selections.set(row.connector_id, merchants);
+    }
+    if (rows.length < PAGE_SIZE) return selections;
+  }
 }
 
 async function listConnectors(workspaceId: string) {
@@ -216,11 +199,10 @@ async function listConnectors(workspaceId: string) {
     .eq("workspace_id", workspaceId)
     .order("network");
   assertNoError(result, "Could not list connectors");
-  return Promise.all((result.data || []).map(async (row: ConnectorRow) => {
-    const connector = mapConnectorRow(row);
-    const selections = await listAdvertiserSelections(connector.id);
-    return { ...connector, merchants: selections.length ? selections : connector.merchants };
-  }));
+  const rows: ConnectorRow[] = result.data ?? [];
+  if (!rows.length) return [];
+  const selections = await listAdvertiserSelections(workspaceId);
+  return rows.map((row) => mapConnectorRow(row, selections.get(row.id) ?? []));
 }
 
 async function upsertConnector(connector: StoredConnector) {
@@ -234,9 +216,7 @@ async function upsertConnector(connector: StoredConnector) {
   });
   assertNoError(result, "Could not save connector");
   const saved = Array.isArray(result.data) ? result.data[0] : result.data;
-  return saved
-    ? { ...mapConnectorRow(saved), merchants: connector.merchants || [] }
-    : null;
+  return saved ? mapConnectorRow(saved, connector.merchants || []) : null;
 }
 
 async function replaceAdvertiserSelections(connector: StoredConnector) {
@@ -254,37 +234,19 @@ async function replaceAdvertiserSelections(connector: StoredConnector) {
   return connector;
 }
 
-async function listSnapshots({ workspaceId, connectorId, network, status }: { workspaceId?: string; connectorId?: string; network?: string; status?: string } = {}): Promise<SavedOffer[]> {
+async function listSnapshots({ workspaceId, connectorId, network, status }: { workspaceId: string; connectorId?: string; network?: string; status?: string }): Promise<SavedOffer[]> {
   const snapshots: SavedOffer[] = [];
   // Supabase caps each response; fetch every page before the UI paginates it.
-  const pageSize = 1000;
-  for (let offset = 0; ; offset += pageSize) {
-    let query = getClient().from("coupon_snapshots").select("*");
-    if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    let query = getClient().from("coupon_snapshots").select("*").eq("workspace_id", workspaceId);
     if (connectorId) query = query.eq("connector_id", connectorId);
     if (network) query = query.eq("network", network);
     if (status) query = query.eq("status", status);
-    const result = await query.order("id").range(offset, offset + pageSize - 1);
+    const result = await query.order("id").range(offset, offset + PAGE_SIZE - 1);
     assertNoError(result, "Could not list snapshots");
     snapshots.push(...(result.data || []).map(mapSnapshotRow));
-    if ((result.data || []).length < pageSize) return snapshots;
+    if ((result.data || []).length < PAGE_SIZE) return snapshots;
   }
-}
-
-async function listSyncRuns({ workspaceId, network, limit = 50 }: { workspaceId: string; network?: string; limit?: number }): Promise<WorkspaceRun[]> {
-  let query = getClient().from("sync_runs").select("*").eq("workspace_id", workspaceId);
-  if (network) query = query.eq("network", network);
-  const result = await query.order("created_at", { ascending: false }).limit(limit);
-  assertNoError(result, "Could not list sync runs");
-  return (result.data || []).map((row: SyncRunRow) => ({
-    id: row.id, workspaceId: row.workspace_id, connectorId: row.connector_id,
-    network: row.network, status: row.status, fetchedCount: row.fetched_count,
-    normalizedCount: row.normalized_count,
-    partialFailures: parseJson(row.partial_failures_json, []),
-    excluded: parseJson(row.excluded_json, []),
-    requestedFrom: row.requested_from, requestedTo: row.requested_to,
-    createdAt: row.created_at, completedAt: row.completed_at,
-  }));
 }
 
 async function saveSyncResult({ connector, syncRun, snapshots }: { connector: StoredConnector; syncRun: WorkspaceRun; snapshots: SnapshotInput[] }) {
@@ -296,23 +258,6 @@ async function saveSyncResult({ connector, syncRun, snapshots }: { connector: St
   assertNoError(result, "Could not save sync result");
 }
 
-async function setOfferChecked(workspaceId: string, input: unknown) {
-  validateCheckInput(input);
-  const result = await getClient().rpc("set_offer_checked", {
-    target_workspace_id: workspaceId,
-    target_offer_id: input.id,
-    is_checked: input.checked,
-    expected_offer: snapshotToRow(input.expected),
-  });
-  if (result.error?.code === "40001") {
-    throw checkError(409, "This link changed. Review it and try again.");
-  }
-  assertNoError(result, "Could not save check");
-  const saved = Array.isArray(result.data) ? result.data[0] : result.data;
-  if (!saved) throw checkError(404, "This link is no longer available");
-  return mapSnapshotRow(saved);
-}
-
 async function setOfferStaged(workspaceId: string, input: unknown) {
   validateStageInput(input);
   const result = await getClient().from("coupon_snapshots")
@@ -322,7 +267,7 @@ async function setOfferStaged(workspaceId: string, input: unknown) {
     .select("*")
     .maybeSingle();
   assertNoError(result, "Could not update link stage");
-  if (!result.data) throw checkError(404, "This link is no longer available");
+  if (!result.data) throw offerError(404, "This link is no longer available");
   return mapSnapshotRow(result.data);
 }
 
@@ -330,10 +275,8 @@ export {
   findConnectorByNetwork,
   listConnectors,
   listSnapshots,
-  listSyncRuns,
   replaceAdvertiserSelections,
   saveSyncResult,
-  setOfferChecked,
   setOfferStaged,
   setSupabaseClientForTests,
   upsertConnector,

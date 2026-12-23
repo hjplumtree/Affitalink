@@ -2,7 +2,7 @@ type Row = Record<string, unknown>;
 type State = Record<string, Row[]>;
 type Filter = { type: "eq" | "neq"; column: string; value: unknown };
 type SelectOptions = {
-  order: { column: string; ascending: boolean } | null;
+  orders: { column: string; ascending: boolean }[];
   limit: number | null;
   filters: Filter[];
   range?: [number, number];
@@ -11,12 +11,9 @@ type QueryResult = { data: Row[] | null; error: { message: string; code?: string
 type ThenArguments = Parameters<Promise<QueryResult>["then"]>;
 
 export type RpcArgs = {
-  target_offer_id?: string;
   target_workspace_id?: string;
   target_connector_id?: string;
   target_network?: string;
-  is_checked?: boolean;
-  expected_offer?: Row;
   connector?: Row;
   advertisers?: Row[];
   sync_run?: Row;
@@ -51,8 +48,7 @@ function applyFilters(rows: Row[], filters: Filter[]) {
 function applySelect(state: State, table: string, options: SelectOptions) {
   let rows = applyFilters((state[table] || []).map((row) => clone(row)), options.filters || []);
 
-  if (options.order) {
-    const { column, ascending } = options.order;
+  for (const { column, ascending } of [...options.orders].reverse()) {
     rows = rows.sort((left, right) =>
       compareValues(left[column], right[column], ascending)
     );
@@ -67,7 +63,7 @@ function applySelect(state: State, table: string, options: SelectOptions) {
 }
 
 function createSelectBuilder(state: State, table: string) {
-  const options: SelectOptions = { order: null, limit: null, filters: [] };
+  const options: SelectOptions = { orders: [], limit: null, filters: [] };
   return {
     eq(column: string, value: unknown) {
       options.filters.push({ type: "eq", column, value });
@@ -78,7 +74,7 @@ function createSelectBuilder(state: State, table: string) {
       return this;
     },
     order(column: string, { ascending = true } = {}) {
-      options.order = { column, ascending };
+      options.orders.push({ column, ascending });
       return this;
     },
     limit(count: number) {
@@ -188,17 +184,6 @@ function createFakeSupabaseClient(initialState: State = {}) {
 
   return {
     rpc(name: string, args: RpcArgs): Promise<QueryResult> {
-      if (name === "set_offer_checked") {
-        const row = state.coupon_snapshots.find((entry) => entry.id === args.target_offer_id && entry.workspace_id === args.target_workspace_id);
-        if (!row) return Promise.resolve({ data: [], error: null });
-        const fields = ["network", "merchant_id", "merchant_name", "title", "description", "terms", "coupon_code", "destination_url", "starts_at", "ends_at"];
-        if (fields.some((field) => (row[field] ?? null) !== (args.expected_offer?.[field] ?? null))) {
-          return Promise.resolve({ data: null, error: { code: "40001", message: "link changed" } });
-        }
-        row.checked = args.is_checked;
-        row.checked_at = args.is_checked ? new Date().toISOString() : null;
-        return Promise.resolve({ data: [clone(row)], error: null });
-      }
       if (name === "save_connector") {
         const connector = clone(args.connector!);
         const advertisers = clone(args.advertisers || []);
@@ -262,13 +247,9 @@ function createFakeSupabaseClient(initialState: State = {}) {
             entry.connector_id === coupon.connector_id && entry.logical_key === coupon.logical_key
           );
           const previous = state.coupon_snapshots[couponIndex];
-          // SQL behavior is independently tested against PostgreSQL in storage-postgres.sql.
-          const unchanged = previous && ["network", "merchant_id", "merchant_name", "title", "description", "terms", "coupon_code", "destination_url", "starts_at", "ends_at"]
-            .every((field) => previous[field] === coupon[field]);
+          // The real upsert leaves the user’s stage column alone.
           const saved = {
             ...previous, ...coupon,
-            checked: unchanged ? previous.checked : false,
-            checked_at: unchanged ? previous.checked_at : null,
             created_at: previous?.created_at || coupon.updated_at,
           };
           if (couponIndex >= 0) state.coupon_snapshots[couponIndex] = saved;

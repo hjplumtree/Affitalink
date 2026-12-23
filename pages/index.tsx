@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { useEffect } from "react";
-import { ArrowRight, Building2, Link2, Network } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useAuth } from "../components/AuthProvider";
-import { PageHeader, PageShell, Section } from "../components/primitives";
+import { PageHeader, PageShell, Panel } from "../components/primitives";
+import { Button } from "../components/ui/button";
 import { useWorkspaceLinks } from "../lib/client/linksWorkspace";
 
 export default function DashboardPage() {
@@ -19,28 +20,50 @@ function DashboardSummary({ auth }: { auth: ReturnType<typeof useAuth> }) {
   }, [reload]);
 
   const selectedAdvertisers = connectors.reduce((total, connector) => total + (connector.merchants || []).filter((merchant) => merchant.selected).length, 0);
+  const staged = offers.filter((offer) => offer.staged).length;
+  const advertiserSettings = connectors.length === 1 ? `/networks/${connectors[0].network}#advertisers` : "/networks";
+  const counts = [
+    { label: "Inbox", value: offers.length - staged, href: "/links", colors: "bg-accent text-accent-foreground hover:bg-violet-100" },
+    { label: "Staged", value: staged, href: "/links?view=staged", colors: "bg-emerald-50 text-emerald-950 hover:bg-emerald-100" },
+  ];
+  const nextAction = !connectors.length ? { label: "Connect network", href: "/networks" }
+    : !selectedAdvertisers ? { label: "Choose advertisers", href: advertiserSettings }
+    : { label: "Get links", href: "/links" };
 
   return (
     <PageShell>
       <PageHeader title="Dashboard" />
       {!loading && error ? <div role="alert" className="whitespace-pre-line rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
-      <Section>
-        <div aria-busy={loading} className="grid overflow-hidden rounded-xl border border-border bg-card md:grid-cols-3">
-          {[
-            { label: "Connected networks", value: connectors.length, icon: Network, href: "/networks", action: connectors.length ? null : "Connect network" },
-            { label: "Selected advertisers", value: selectedAdvertisers, icon: Building2, href: "/networks" },
-            { label: "Links", value: offers.length, icon: Link2, href: "/links", action: connectors.length ? "View links" : null },
-          ].map((item, index) => (
-            <Link key={item.label} href={item.href} className={`group flex flex-col items-start gap-3 p-5 hover:bg-muted/45 ${index ? "border-t border-border md:border-l md:border-t-0" : ""}`}>
-              <div className="flex items-center gap-4">
-                <div className="grid h-10 w-10 place-items-center rounded-lg bg-accent"><item.icon className="h-5 w-5" /></div>
-                <div><p className="text-2xl font-semibold tabular-nums">{loading ? "—" : item.value}</p><p className="text-sm">{item.label}</p></div>
-              </div>
-              {!loading && item.action ? <span className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground group-hover:bg-primary-hover">{item.action}<ArrowRight aria-hidden="true" className="h-4 w-4" /></span> : null}
+      <Panel className="space-y-5">
+        {loading ? <p role="status" className="text-sm">Loading dashboard…</p> : <>
+          <p className="text-sm" id="network-summary">
+            <Link href="/networks" className="text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary">
+              <span className="font-semibold tabular-nums">{connectors.length}</span> connected {connectors.length === 1 ? "network" : "networks"}
             </Link>
-          ))}
-        </div>
-      </Section>
+            <span aria-hidden="true" className="mx-2">·</span>
+            <Link href={advertiserSettings} className="text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary">
+              <span className="font-semibold tabular-nums">{selectedAdvertisers}</span> selected {selectedAdvertisers === 1 ? "advertiser" : "advertisers"}
+            </Link>
+          </p>
+          {offers.length ? (
+            <nav aria-label="Link counts" className="grid grid-cols-2 gap-3 border-t border-border pt-3">
+              {counts.map(({ label, value, href, colors }) => (
+                <Link key={label} href={href} className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-4 ${colors}`}>
+                  <span>
+                    <span className="block text-2xl font-semibold tabular-nums">{value}</span>
+                    <span className="block text-sm">{label}</span>
+                  </span>
+                  <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
+                </Link>
+              ))}
+            </nav>
+          ) : error ? <Button onClick={reload}>Retry loading</Button> : (
+            <Link href={nextAction.href} className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+              {nextAction.label}<ArrowRight aria-hidden="true" className="h-4 w-4" />
+            </Link>
+          )}
+        </>}
+      </Panel>
     </PageShell>
   );
 }

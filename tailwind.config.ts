@@ -39,7 +39,6 @@ export default {
       },
       fontFamily: {
         sans: ["IBM Plex Sans", "Avenir Next", "Segoe UI", "sans-serif"],
-        display: ["IBM Plex Sans", "Avenir Next", "Segoe UI", "sans-serif"],
         mono: ["IBM Plex Mono", "SFMono-Regular", "monospace"],
       },
     },
