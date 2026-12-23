@@ -4,7 +4,7 @@ import type { BrowserConnector, SavedOffer, StageInput, SyncRun } from "../colle
 import { errorDetails } from "../errorDetails";
 import { getNetwork, networkName, TEST_NETWORK } from "../networks";
 import { authFetch } from "./authFetch";
-import { getSessionCredentials, listBrowserConnectors, listBrowserOffers, saveBrowserOffers, setBrowserOfferStaged } from "./browserWorkspace";
+import { getSessionCredentials, listBrowserConnectors, readBrowserOffersAndSyncs, saveBrowserOffers, setBrowserOfferStaged } from "./browserWorkspace";
 
 type AccessToken = Parameters<typeof authFetch>[0];
 type BrowserScope = "workspace" | "test";
@@ -32,9 +32,8 @@ async function readAccountLinks(getAccessToken: AccessToken): Promise<WorkspaceL
 }
 
 async function readBrowserLinks(scope: BrowserScope): Promise<WorkspaceLinks> {
-  const connectors = listBrowserConnectors(scope);
-  const offers = connectors.some(({ status }) => status === "connected") ? await listBrowserOffers(scope) : [];
-  return { connectors, offers };
+  const connected = listBrowserConnectors(scope).filter(({ status }) => status === "connected");
+  return connected.length ? readBrowserOffersAndSyncs(connected, scope) : emptyWorkspace;
 }
 
 function activeLinks({ connectors, offers }: WorkspaceLinks, scope: BrowserScope): WorkspaceLinks {

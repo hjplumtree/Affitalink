@@ -2,7 +2,7 @@
   <img src="public/logo.svg" alt="" width="72" height="72">
   <h1>Affitalink</h1>
   <p>Affiliate offers in one place.</p>
-  <p><a href="https://affitalink.vercel.app/"><strong>Open Affitalink</strong></a> · <a href="#try-it">Try Test Network</a> · <a href="#code-guide">Code guide</a> · <a href="https://github.com/hjplumtree/Affitalink/actions/workflows/ci.yml">CI results</a></p>
+  <p><a href="https://affitalink.vercel.app/networks/testnet"><strong>Try Test Network</strong></a> · <a href="https://affitalink.vercel.app/">Open Affitalink</a> · <a href="#code-guide">Code guide</a> · <a href="https://github.com/hjplumtree/Affitalink/actions/workflows/ci.yml">CI results</a></p>
 </div>
 
 Affitalink helps coupon-site publishers collect offers from the affiliate networks they already use. Select the brands you cover, stage the offers you want to publish, and download a CSV for your publishing workflow.
@@ -11,15 +11,17 @@ Affitalink helps coupon-site publishers collect offers from the affiliate networ
 
 ## Try it
 
-Test Network follows the same workflow as a connected affiliate network. [Open the live app](https://affitalink.vercel.app/)
+Try the workflow with sample offers and commission rates. No account or API key is required. [Open Test Network settings](https://affitalink.vercel.app/networks/testnet)
 
-1. In **Networks**, connect **Test Network** and choose advertisers. It needs no account or API key and includes sample commission rates.
-2. In **Links → Inbox**, select **Get links**. Look for the dates and promo codes, then select **Stage** on the links you want.
+1. Select **Connect**. The sample advertisers are selected by default. Select **View test links** to open the Inbox.
+2. Select **Get links**, then **Stage** on the offers you want to export.
 3. In **Staged**, filter your selection and select **Export CSV**. The file includes every staged offer matching the filters, across all pages.
 
 **Dashboard** opens the network and advertiser settings, Inbox, and Staged. **Networks** also supports CJ Affiliate, Rakuten Advertising, impact.com, and eBay Deals. CJ and Rakuten show active commission terms where available. eBay requires approved Buy API access.
 
 Test Network uses its own browser store. It appears alongside connected providers under **All networks** and can be filtered on its own.
+
+Use **Active from** and **Active to** to collect offers valid in that window. In Inbox, use **First seen** to review links by the date Affitalink first saved them. **Since last fetch** uses the start of each network’s most recent successful collection.
 
 ## Run locally
 

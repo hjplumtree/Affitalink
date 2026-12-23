@@ -8,6 +8,7 @@ import { offerError, readOfferRecord, validateStageInput } from "../offerRecord.
 const CREDENTIALS_KEY = "affitalink.session.credentials.v1";
 const OFFER_STORE = "offers";
 const SYNC_STORE = "syncRuns";
+const SYNC_HISTORY_INDEX = "network_status_started";
 const browserWorkspaces = {
   workspace: { settingsKey: "affitalink.browser.workspace.v1", database: "affitalink" },
   test: { settingsKey: "affitalink.browser.test.v1", database: "affitalink-test" },
@@ -77,11 +78,12 @@ export function saveSessionCredentials(network: string, credentials: Credentials
 function openWorkspaceDatabase(scope: BrowserWorkspaceScope) {
   return new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === "undefined") return reject(new Error("Browser storage is unavailable"));
-    const request = indexedDB.open(browserWorkspaces[scope].database, 3);
+    const request = indexedDB.open(browserWorkspaces[scope].database, 4);
     request.onupgradeneeded = () => {
       const database = request.result;
-      if (request.transaction && database.objectStoreNames.contains("coupons")) {
-        request.transaction.objectStore("coupons").name = OFFER_STORE;
+      const transaction = request.transaction!;
+      if (database.objectStoreNames.contains("coupons")) {
+        transaction.objectStore("coupons").name = OFFER_STORE;
       }
       if (!database.objectStoreNames.contains(OFFER_STORE)) {
         const store = database.createObjectStore(OFFER_STORE, { keyPath: "id" });
@@ -90,6 +92,10 @@ function openWorkspaceDatabase(scope: BrowserWorkspaceScope) {
       if (!database.objectStoreNames.contains(SYNC_STORE)) {
         const store = database.createObjectStore(SYNC_STORE, { keyPath: "id" });
         store.createIndex("network", "network");
+      }
+      const syncs = transaction.objectStore(SYNC_STORE);
+      if (!syncs.indexNames.contains(SYNC_HISTORY_INDEX)) {
+        syncs.createIndex(SYNC_HISTORY_INDEX, ["network", "status", "createdAt"]);
       }
     };
     request.onerror = () => reject(request.error);
@@ -123,6 +129,8 @@ async function runWorkspaceTransaction<T>(
 }
 
 export async function saveBrowserOffers(offers: BrowserOfferInput[], syncRuns: SyncRun[] = [], scope: BrowserWorkspaceScope = "workspace") {
+  const completedAt = new Map(syncRuns.map((run) => [run.network, run.completedAt]));
+  const savedAt = new Date().toISOString();
   await runWorkspaceTransaction<void>(scope, [OFFER_STORE, SYNC_STORE], "readwrite", (transaction, _resolve, abort) => {
     const store = transaction.objectStore(OFFER_STORE);
     offers.forEach((offer) => {
@@ -132,6 +140,7 @@ export async function saveBrowserOffers(offers: BrowserOfferInput[], syncRuns: S
           const stored: BrowserOfferInput | undefined = request.result;
           store.put(readOfferRecord({
             ...offer,
+            createdAt: stored ? stored.createdAt : offer.createdAt ?? completedAt.get(offer.network) ?? offer.fetchedAt ?? savedAt,
             staged: stored?.staged === true,
           }));
         } catch (error) { abort(error); }
@@ -142,11 +151,26 @@ export async function saveBrowserOffers(offers: BrowserOfferInput[], syncRuns: S
 }
 
 export async function listBrowserOffers(scope: BrowserWorkspaceScope = "workspace") {
-  return runWorkspaceTransaction<SavedOffer[]>(scope, OFFER_STORE, "readonly", (transaction, resolve) => {
+  return (await readBrowserOffersAndSyncs([], scope)).offers;
+}
+
+export function readBrowserOffersAndSyncs(connected: BrowserConnector[], scope: BrowserWorkspaceScope) {
+  return runWorkspaceTransaction<{ connectors: BrowserConnector[]; offers: SavedOffer[] }>(scope, [OFFER_STORE, SYNC_STORE], "readonly", (transaction, resolve) => {
+    const connectors = connected.map((connector) => ({ ...connector }));
+    const history = transaction.objectStore(SYNC_STORE).index(SYNC_HISTORY_INDEX);
+    for (const connector of connectors) {
+      const prefix = [connector.network, "success"];
+      const range = IDBKeyRange.bound([...prefix, ""], [...prefix, "\uffff"]);
+      const last = history.openKeyCursor(range, "prev");
+      last.onsuccess = () => {
+        const key = last.result?.key;
+        connector.lastSuccessfulSyncAt = Array.isArray(key) && typeof key[2] === "string" ? key[2] : null;
+      };
+    }
     const request = transaction.objectStore(OFFER_STORE).getAll();
     request.onsuccess = () => {
       const rows: BrowserOfferInput[] = request.result || [];
-      resolve(rows.map(readOfferRecord));
+      resolve({ connectors, offers: rows.map(readOfferRecord) });
     };
   });
 }

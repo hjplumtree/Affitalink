@@ -77,6 +77,7 @@ export type BrowserConnector = {
   merchants: Merchant[];
   id?: string;
   lastTestedAt?: string | null;
+  lastSuccessfulSyncAt?: string | null;
 };
 
 export type StoredConnector = BrowserConnector & {
@@ -85,7 +86,6 @@ export type StoredConnector = BrowserConnector & {
   authEncrypted?: string | null;
   syncStatus?: SyncRun["status"] | "idle";
   lastSyncAt?: string | null;
-  lastSuccessfulSyncAt?: string | null;
   lastError?: { type?: string; message?: string } | null;
 };
 

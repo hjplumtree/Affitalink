@@ -74,15 +74,16 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   assert(JSON.stringify(saved.raw) === JSON.stringify(offer.raw), "Legacy raw preservation");
   const upgraded = await openDatabase();
   try {
-    assert(upgraded.version === 3 && upgraded.objectStoreNames.contains("offers"), "Offer store upgrade");
+    assert(upgraded.version === 4 && upgraded.objectStoreNames.contains("offers"), "Offer store upgrade");
     assert(!upgraded.objectStoreNames.contains("coupons"), "Retired offer store name");
   } finally { upgraded.close(); }
-  passed.push("PASS: IndexedDB v1 → v3, offer store renamed and existing row preserved");
+  passed.push("PASS: IndexedDB v1 → v4, offer store renamed and existing row preserved");
 
   const merchants = [{ id: "9", name: "Selected", selected: true }, { id: "10", name: "Not selected", selected: false }];
   workspace.saveBrowserConnector("cj", { status: "connected", merchants });
   await workspace.saveBrowserOffers([offer], [run]);
   [saved] = await workspace.listBrowserOffers();
+  assert(saved.createdAt === undefined, "Recollection cannot date a previously undated offer");
   for (const field of Object.keys(offer) as (keyof typeof offer)[]) assert(JSON.stringify(saved[field]) === JSON.stringify(offer[field]), `Round trip: ${field}`);
   assert(JSON.stringify(await readStoredSyncRuns()) === JSON.stringify([run]), "Outcome raw round trip");
   passed.push("PASS: all fields, nested raw, 0/false, line breaks, failure and exclusion records");
@@ -122,6 +123,16 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   assert(JSON.stringify(workspace.getBrowserConnector("cj")?.merchants) === JSON.stringify(merchants), "Selections must survive saves");
   passed.push("PASS: failed/empty collection preserves existing links and advertiser choices");
 
+  const started = "2026-10-17T10:00:00Z";
+  const later = "2026-10-18T10:00:00Z";
+  await workspace.saveBrowserOffers([], [
+    { ...run, id: "success-fetch", status: "success", createdAt: started },
+    { ...run, id: "later-partial-fetch", createdAt: later },
+    { ...run, id: "other-network-fetch", network: "rakuten", status: "success", createdAt: later },
+  ]);
+  const state = await workspace.readBrowserOffersAndSyncs(workspace.listBrowserConnectors(), "workspace");
+  assert(state.connectors[0].lastSuccessfulSyncAt === started, "Latest successful fetch uses the selected network and ignores partial results");
+
   [saved] = await workspace.listBrowserOffers();
   const unstaged = await workspace.setBrowserOfferStaged({ id: saved.id, staged: false });
   assert(JSON.stringify(unstaged) === JSON.stringify({ ...saved, staged: false }), "Unstage only changes the selection");
@@ -141,6 +152,18 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   assert(exported.csv.endsWith(`,"${saved.destinationUrl}"`) && !exported.csv.includes('"staged"'), "CSV includes offer fields only");
   assert(JSON.stringify((await workspace.listBrowserOffers())[0].raw) === JSON.stringify({ metadata: "only" }), "Export must not change stored raw");
   passed.push("PASS: staging survives collection and the CSV exports offer fields without changing raw");
+
+  const midnightRun = {
+    ...run, id: "midnight-fetch", status: "success" as const,
+    createdAt: "2026-10-30T23:59:59Z", completedAt: "2026-10-31T00:00:01Z",
+  };
+  const newOffer = { ...offer, id: "cj:9:new", logicalKey: "cj:9:new", sourceOfferId: "new", fetchedAt: midnightRun.createdAt };
+  await workspace.saveBrowserOffers([newOffer], [midnightRun]);
+  const firstSaved = (await workspace.listBrowserOffers()).find(({ id }) => id === newOffer.id);
+  assert(firstSaved?.createdAt === midnightRun.completedAt, "A fetch across midnight uses its completion date as first seen");
+  await workspace.saveBrowserOffers([{ ...newOffer, fetchedAt: "2026-11-01T10:00:00Z" }]);
+  const savedAgain = (await workspace.listBrowserOffers()).find(({ id }) => id === newOffer.id);
+  assert(savedAgain?.createdAt === firstSaved.createdAt, "Recollection preserves the first-seen date");
   sessionStorage.setItem(EXPECTED, JSON.stringify({ offers: await workspace.listBrowserOffers(), runs: await readStoredSyncRuns() }));
   return passed.join("\n");
 }

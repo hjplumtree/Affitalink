@@ -128,8 +128,9 @@ test("Rakuten guest commission terms page through active offers with the provide
 });
 
 test("workspace flow connects, selects, collects, stages, recollects and exports saved data", async (t) => {
-  bootstrapStore();
-  const auth = mockCjNetwork(t);
+  const store = bootstrapStore();
+  const fixture = { includeInvalidOffer: false };
+  const auth = mockCjNetwork(t, fixture);
   const query = { network: "cj" };
   const connect = { method: "POST", query, body: { auth } };
   const testConnection = await runHandler(testAccountConnector, connect);
@@ -157,6 +158,7 @@ test("workspace flow connects, selects, collects, stages, recollects and exports
 
   const connectors = await runHandler(listAccountConnectors, { method: "GET", query: {} });
   assert.equal(connectors.payload.connectors[0].status, "connected");
+  assert.equal(connectors.payload.connectors[0].lastSuccessfulSyncAt, sync.payload.syncRun.createdAt);
   assert.equal("auth" in connectors.payload.connectors[0], false);
 
   const offerHandler = accountOffers;
@@ -171,8 +173,10 @@ test("workspace flow connects, selects, collects, stages, recollects and exports
   const foreignStage = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: original.id, staged: false } });
   assert.equal(foreignStage.statusCode, 404);
   setRequestContextResolverForTests(() => ({ user: { id: "user_test" }, workspaceId: "workspace_test" }));
+  fixture.includeInvalidOffer = true;
   const again = await runHandler(syncAccount, { method: "POST", query, body: { from: "2020-01-01", to: "2035-01-01" } });
   assert.equal(again.statusCode, 200);
+  assert.equal(again.payload.syncRun.status, "partial_failure");
   const reloaded = await runHandler(offerHandler, { method: "GET", query: {} });
   assert.equal(reloaded.payload.offers.length, 1, "recollection must not duplicate the selected advertiser's offer");
   const saved = reloaded.payload.offers[0];
@@ -187,7 +191,11 @@ test("workspace flow connects, selects, collects, stages, recollects and exports
   assert.deepEqual(unstaged.payload.offer, { ...saved, staged: false });
   const final = await runHandler(offerHandler, { method: "GET", query: {} });
   assert.equal(final.payload.offers[0].staged, false);
-  assert.equal((await runHandler(listAccountConnectors, { method: "GET", query: {} })).payload.connectors[0].merchants.filter((merchant) => merchant.selected).length, 1);
+  // A fetch that started before the successful run can save an older connector summary.
+  await store.from("connectors").update({ last_successful_sync_at: null }).eq("workspace_id", "workspace_test").eq("network", query.network);
+  const refreshed = await runHandler(listAccountConnectors, { method: "GET", query: {} });
+  assert.equal(refreshed.payload.connectors[0].merchants.filter((merchant) => merchant.selected).length, 1);
+  assert.equal(refreshed.payload.connectors[0].lastSuccessfulSyncAt, sync.payload.syncRun.createdAt);
 });
 
 test("guest partial collection returns good links and reports errors in the run without writing a workspace", async (t) => {

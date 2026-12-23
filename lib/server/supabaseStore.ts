@@ -196,6 +196,20 @@ async function listAdvertiserSelections(workspaceId: string, connectorId?: strin
   }
 }
 
+async function latestSuccessfulSyncAt(workspaceId: string, connectorId: string) {
+  const result = await getClient()
+    .from("sync_runs")
+    .select("created_at")
+    .eq("workspace_id", workspaceId)
+    .eq("connector_id", connectorId)
+    .eq("status", "success")
+    .order("created_at", { ascending: false })
+    .range(0, 0)
+    .maybeSingle();
+  assertNoError(result, "Could not read successful collection history");
+  return result.data?.created_at ?? null;
+}
+
 async function listConnectors(workspaceId: string) {
   const supabase = getClient();
   const result = await supabase
@@ -206,8 +220,15 @@ async function listConnectors(workspaceId: string) {
   assertNoError(result, "Could not list connectors");
   const rows: ConnectorRow[] = result.data ?? [];
   if (!rows.length) return [];
-  const selections = await listAdvertiserSelections(workspaceId);
-  return rows.map((row) => mapConnectorRow(row, selections.get(row.id) ?? []));
+  // Overlapping runs can save stale connector summaries. Start times in the run history stay authoritative.
+  const [selections, lastSuccessfulSyncs] = await Promise.all([
+    listAdvertiserSelections(workspaceId),
+    Promise.all(rows.map(({ id, status }) => status === "connected" ? latestSuccessfulSyncAt(workspaceId, id) : null)),
+  ]);
+  return rows.map((row, index) => ({
+    ...mapConnectorRow(row, selections.get(row.id) ?? []),
+    lastSuccessfulSyncAt: lastSuccessfulSyncs[index],
+  }));
 }
 
 async function upsertConnector(connector: StoredConnector) {

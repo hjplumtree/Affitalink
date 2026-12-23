@@ -152,7 +152,10 @@ async function resetConnector(network: unknown, options: WorkspaceOptions) {
 
 async function listConnectors({ workspaceId }: WorkspaceOptions) {
   const connectors = await listStoredConnectors(workspaceId);
-  return connectors.map(connectorSummary);
+  return connectors.map((connector) => ({
+    ...connectorSummary(connector),
+    lastSuccessfulSyncAt: connector.lastSuccessfulSyncAt ?? null,
+  }));
 }
 
 function connectorSummary(connector: StoredConnector) {

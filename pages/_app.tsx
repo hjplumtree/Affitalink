@@ -13,6 +13,7 @@ function MyApp({ Component, pageProps }: AppProps) {
   return (
     <AuthProvider>
       <Head>
+        <title>Affitalink</title>
         <link rel="icon" href="/logo.svg" />
       </Head>
       {isLoginPage ? (

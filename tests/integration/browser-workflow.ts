@@ -226,7 +226,7 @@ try {
     assert.equal(navigation.errorText, undefined);
     await click("Run storage checks");
     const storageResult = await waitForStorageResult("CSV exports offer fields");
-    assert.match(storageResult, /IndexedDB v1 → v3/);
+    assert.match(storageResult, /IndexedDB v1 → v4/);
     assert.match(storageResult, /storage failure rolls back links and history together/);
     await tab.evaluate("window.affitalinkBeforeReload = true");
     await tab.send("Page.reload");
@@ -415,6 +415,11 @@ try {
   await openLink("/networks");
   await waitForHeading("Networks");
   await verifyNetworkList(false);
+  await openLink("/networks/cj");
+  await waitForHeading("CJ Affiliate");
+  await clickControl(`document.querySelector('main form summary')`, "the credential help disclosure");
+  assert.equal(await tab.evaluate(`document.querySelector('main form details[open] a')?.href`), "https://developers.cj.com/account/personal-access-tokens");
+  await openLink("/networks");
   await openLink("/networks/testnet");
   await waitForHeading("Test Network");
   await tab.evaluate(`(() => {
@@ -479,6 +484,18 @@ try {
   assert.equal(sampleDates.length, 2);
   assert.ok(sampleDates[0] < sampleDates[1]);
   assert.equal(await tab.evaluate(`document.querySelector('[aria-label="Stage: Spring Sale"]').closest("tr").querySelectorAll("time").length`), 0);
+  await selectOption("First seen", "latest");
+  const firstCollection = [firstTestOffer, secondTestOffer, "Spring Sale", "15% Off City Stays", "Weekend Hotel Deals", "25% Off Designer Shoes", "Free Shipping on Orders Over $150"];
+  await waitForOffers("Stage", firstCollection);
+  await click("Get links");
+  await waitFor("recollection leaves existing links out of the last fetch filter", () => tab.evaluate<boolean>(
+    `!${button("Get links")}?.disabled && document.body.innerText.includes("No links match these filters.")`,
+  ));
+  await selectOption("First seen", "today");
+  await waitForOffers("Stage", firstCollection);
+  await selectOption("First seen", "custom");
+  await waitForOffers("Stage", firstCollection);
+  await selectOption("First seen", "all");
   await openLink("/networks");
   await openLink("/networks/testnet");
   await setAdvertiser("Agoda", false);

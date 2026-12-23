@@ -13,6 +13,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { authFetch } from "../../lib/client/authFetch";
 import { getBrowserConnector, getSessionCredentials, removeBrowserConnector, saveBrowserConnector, saveSessionCredentials } from "../../lib/client/browserWorkspace";
+import type { Network } from "../../lib/networks";
 import { createEmptyCredentials, getNetwork, mergeAdvertiserSelections, supportsAdvertiserCommissions, TEST_NETWORK } from "../../lib/networks";
 
 export default function NetworkSettingsPage() {
@@ -20,7 +21,7 @@ export default function NetworkSettingsPage() {
   const networkId = typeof router.query.site === "string" ? router.query.site : "";
   const test = networkId === TEST_NETWORK.id;
   const scope = test ? "test" : "workspace";
-  const network = test ? TEST_NETWORK : getNetwork(networkId);
+  const network: Network | null = test ? TEST_NETWORK : getNetwork(networkId);
   const auth = useAuth();
   const user = test ? null : auth.user;
   const authLoading = !test && auth.loading;
@@ -135,6 +136,16 @@ export default function NetworkSettingsPage() {
                   </div>
                 </div>
               ))}
+              {network.setupLinks?.length ? (
+                <details className="text-sm">
+                  <summary className="w-fit cursor-pointer font-medium">Where to find these values</summary>
+                  <ul className="mt-2 list-disc space-y-1 pl-5">
+                    {network.setupLinks.map(({ label, href }) => (
+                      <li key={href}><a href={href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">{label}</a></li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
               <Cluster>
                 <Button type="submit" disabled={loading || savingSelection}>{savingConnection === "connect" ? "Connecting…" : connected ? "Reconnect" : "Connect"}</Button>

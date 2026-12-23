@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 
-export function mockCjNetwork(t: TestContext) {
+export function mockCjNetwork(t: TestContext, options = { includeInvalidOffer: true }) {
   const auth = { token: "fixture-cj", requestor_id: "publisher-1", website_id: "website-1" };
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
     const url = new URL(input);
@@ -21,7 +21,8 @@ export function mockCjNetwork(t: TestContext) {
         <link-name>Bad date</link-name><coupon-code>BAD</coupon-code><promotion-end-date>bad</promotion-end-date>
       </link>`,
     ];
-    return new Response(`<cj-api><links total-matched="2" records-returned="2" page-number="1">${offers.join("")}</links></cj-api>`);
+    const page = options.includeInvalidOffer ? offers : offers.slice(0, 1);
+    return new Response(`<cj-api><links total-matched="${page.length}" records-returned="${page.length}" page-number="1">${page.join("")}</links></cj-api>`);
   });
   return auth;
 }

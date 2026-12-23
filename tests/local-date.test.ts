@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { localDateInput } from "../lib/localDate.ts";
+import { discoveryDateRange, wasDiscovered } from "../lib/offerDiscovery.ts";
 
 test("date inputs and CSV filenames follow the local day on both sides of UTC midnight", () => {
   const cases = [
@@ -26,4 +27,25 @@ test("relative dates cross months, leap days and years without changing the inpu
   assert.equal(now.getTime(), original);
   assert.equal(localDateInput(1, new Date(2028, 1, 28, 8)), "2028-02-29");
   assert.equal(localDateInput(-1, new Date(2026, 0, 1, 8)), "2025-12-31");
+});
+
+test("discovery presets use local days and start the week on Monday", () => {
+  const sunday = new Date(2027, 0, 3, 20);
+  assert.deepEqual(discoveryDateRange("today", sunday), { from: "2027-01-03", to: "2027-01-03" });
+  assert.deepEqual(discoveryDateRange("yesterday", sunday), { from: "2027-01-02", to: "2027-01-03" });
+  assert.deepEqual(discoveryDateRange("week", sunday), { from: "2026-12-28", to: "2027-01-03" });
+  assert.deepEqual(discoveryDateRange("week", new Date(2027, 0, 4, 8)), { from: "2027-01-04", to: "2027-01-04" });
+
+  const range = { from: "2027-01-02", to: "2027-01-03" };
+  assert.equal(wasDiscovered(new Date(2027, 0, 2, 0).toISOString(), range), true);
+  assert.equal(wasDiscovered(new Date(2027, 0, 3, 23, 59).toISOString(), range), true);
+  assert.equal(wasDiscovered(new Date(2027, 0, 4, 0).toISOString(), range), false);
+  assert.equal(wasDiscovered(undefined, range), false);
+});
+
+test("last fetch uses the exact timestamp, including offers fetched at its start", () => {
+  const range = { since: "2026-12-23T13:00:00.000Z" };
+  assert.equal(wasDiscovered("2026-12-23T12:59:59.999Z", range), false);
+  assert.equal(wasDiscovered("2026-12-23T13:00:00.000Z", range), true);
+  assert.equal(wasDiscovered("2026-12-23T13:00:00.001Z", range), true);
 });

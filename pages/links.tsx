@@ -11,6 +11,7 @@ import { Input } from "../components/ui/input";
 import { collectWorkspaceLinks, updateLinkStage, useWorkspaceLinks } from "../lib/client/linksWorkspace";
 import { buildOfferCsv } from "../lib/offerCsv.ts";
 import { localDateInput as dateInput } from "../lib/localDate.ts";
+import { discoveryDateRange, wasDiscovered } from "../lib/offerDiscovery";
 import { networkName } from "../lib/networks";
 
 const PAGE_SIZE = 50;
@@ -21,6 +22,15 @@ const CSV_FIELD_LABELS: Record<string, string> = {
   terms: "Terms", couponCode: "Code", startsAt: "Start date", endsAt: "End date",
   destinationUrl: "Link",
 };
+const DISCOVERY_PERIODS = {
+  all: "Any time",
+  today: "Today",
+  yesterday: "Since yesterday",
+  week: "This week",
+  latest: "Since last fetch",
+  custom: "Custom",
+} as const;
+type DiscoveryPeriod = keyof typeof DISCOVERY_PERIODS;
 
 function filterByNetwork<T extends { network: string }>(rows: T[], network: string) {
   return network === ALL_NETWORKS ? rows : rows.filter((row) => row.network === network);
@@ -31,12 +41,15 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
 }
 
-function findMatchingOffers(offers: SavedOffer[], advertiser: string, search: string) {
+function findMatchingOffers(offers: SavedOffer[], advertiser: string, search: string, sortByDiscovery: boolean) {
+  const timestamp = sortByDiscovery
+    ? (offer: SavedOffer) => Date.parse(offer.createdAt ?? "")
+    : (offer: SavedOffer) => new Date(offer.updatedAt || offer.fetchedAt || 0).getTime();
   return offers.filter((offer) => {
     if (advertiser && offer.merchantName !== advertiser) return false;
     const searchableFields = [offer.title, offer.description, offer.merchantName, offer.couponCode, offer.terms, networkName(offer.network)];
     return !search || searchableFields.join(" ").toLowerCase().includes(search);
-  }).sort((a, b) => new Date(b.updatedAt || b.fetchedAt || 0).getTime() - new Date(a.updatedAt || a.fetchedAt || 0).getTime());
+  }).sort((a, b) => timestamp(b) - timestamp(a));
 }
 
 function downloadCsv(csv: string, filename: string) {
@@ -69,6 +82,9 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   const showStaged = router.query.view === "staged";
   const [advertiserFilter, setAdvertiserFilter] = useState("");
   const [query, setQuery] = useState("");
+  const [discoveryPeriod, setDiscoveryPeriod] = useState<DiscoveryPeriod>("all");
+  const [discoveredFrom, setDiscoveredFrom] = useState(() => dateInput());
+  const [discoveredTo, setDiscoveredTo] = useState(() => dateInput());
   const [from, setFrom] = useState(() => dateInput());
   const [to, setTo] = useState(() => dateInput(30));
   const [gettingLinks, setGettingLinks] = useState(false);
@@ -133,8 +149,25 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   const advertisers = useMemo(() => Array.from(new Set(selectedOffers.map((offer) => offer.merchantName).filter(Boolean)))
     .sort((a, b) => a.localeCompare(b)), [selectedOffers]);
   const search = query.trim().toLowerCase();
-  const hasResultFilters = Boolean(search || advertiserFilter);
-  const matchingOffers = useMemo(() => findMatchingOffers(selectedOffers, advertiserFilter, search), [selectedOffers, advertiserFilter, search]);
+  const firstSeen = showStaged ? "all" : discoveryPeriod;
+  const discoveryDates = firstSeen === "all" || firstSeen === "latest" ? null : firstSeen === "custom"
+    ? { from: discoveredFrom, to: discoveredTo }
+    : discoveryDateRange(firstSeen);
+  const discoveryFrom = discoveryDates?.from ?? "";
+  const discoveryTo = discoveryDates?.to ?? "";
+  const discoveryDateError = firstSeen !== "custom" ? "" : !discoveryFrom || !discoveryTo
+    ? "Choose both first-seen dates."
+    : discoveryFrom > discoveryTo ? "First-seen start date must be on or before the end date." : "";
+  const missingFetchHistory = firstSeen === "latest" && !activeConnectors.some(({ lastSuccessfulSyncAt }) => lastSuccessfulSyncAt);
+  const hasResultFilters = Boolean(search || advertiserFilter || firstSeen !== "all");
+  const matchingOffers = useMemo(() => {
+    const candidates = firstSeen === "all" ? selectedOffers : selectedOffers.filter(({ createdAt, network }) => {
+      if (firstSeen !== "latest") return !discoveryDateError && wasDiscovered(createdAt, { from: discoveryFrom, to: discoveryTo });
+      const since = connectors.find((connector) => connector.network === network)?.lastSuccessfulSyncAt;
+      return Boolean(since && wasDiscovered(createdAt, { since }));
+    });
+    return findMatchingOffers(candidates, advertiserFilter, search, firstSeen !== "all");
+  }, [selectedOffers, advertiserFilter, search, firstSeen, discoveryDateError, discoveryFrom, discoveryTo, connectors]);
   const pageCount = Math.max(1, Math.ceil(matchingOffers.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
@@ -171,6 +204,7 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   function clearResultFilters() {
     setQuery("");
     setAdvertiserFilter("");
+    setDiscoveryPeriod("all");
     resetResultsPage();
   }
 
@@ -233,7 +267,7 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
               <Download className="mr-2 h-4 w-4" />Export CSV
             </Button>
           </Cluster> : null}
-          <div className={`grid gap-3 min-[440px]:grid-cols-2 ${showStaged ? "lg:grid-cols-[1fr_1.5fr_1fr]" : "lg:grid-cols-[1.5fr_1fr]"}`}>
+          <div className={`grid gap-3 min-[440px]:grid-cols-2 ${showStaged ? "lg:grid-cols-[1fr_1.5fr_1fr]" : "lg:grid-cols-[1.5fr_1fr_1fr]"}`}>
             {showStaged ? networkSelect : null}
             <label className="min-w-0 space-y-2 text-sm font-medium">
               <span>Search links</span>
@@ -249,7 +283,36 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
                 {advertisers.map((name) => <option key={name} value={name}>{name}</option>)}
               </select>
             </label>
+            {!showStaged ? (
+              <label className="min-w-0 space-y-2 text-sm font-medium min-[440px]:col-span-2 lg:col-span-1">
+                <span>First seen</span>
+                <select
+                  value={discoveryPeriod}
+                  onChange={(event) => { setDiscoveryPeriod(event.target.value as DiscoveryPeriod); resetResultsPage(); }}
+                  disabled={workspace.loading}
+                  className={SELECT_STYLE}
+                >
+                  {Object.entries(DISCOVERY_PERIODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+            ) : null}
           </div>
+          {firstSeen === "custom" ? (
+            <div className="grid gap-3 min-[440px]:grid-cols-2 lg:max-w-md">
+              <label className="min-w-0 space-y-2 text-sm font-medium">
+                <span>First seen from</span>
+                <Input type="date" value={discoveredFrom} aria-invalid={Boolean(discoveryDateError)} aria-describedby={discoveryDateError ? "first-seen-date-error" : undefined} onChange={(event) => { setDiscoveredFrom(event.target.value); resetResultsPage(); }} />
+              </label>
+              <label className="min-w-0 space-y-2 text-sm font-medium">
+                <span>First seen to</span>
+                <Input type="date" value={discoveredTo} aria-invalid={Boolean(discoveryDateError)} aria-describedby={discoveryDateError ? "first-seen-date-error" : undefined} onChange={(event) => { setDiscoveredTo(event.target.value); resetResultsPage(); }} />
+              </label>
+            </div>
+          ) : null}
+          {discoveryDateError ? <p id="first-seen-date-error" role="alert" className="text-sm text-red-700">{discoveryDateError}</p> : null}
+          {firstSeen === "latest" && !workspace.loading ? (
+            <p className="text-sm">{missingFetchHistory ? "Run Get links successfully to use this filter." : "Links first saved since each network’s last successful fetch started."}</p>
+          ) : null}
         </div>
         {showStaged && exportError ? <p role="alert" className="border-b border-border px-5 py-3 text-sm">{exportError}</p> : null}
         {!workspace.loading && loadError ? <Cluster className="border-b border-border p-5 text-sm"><p role="alert" className="whitespace-pre-line">{loadError}</p><Button variant="outline" size="sm" onClick={workspace.reload}>Retry loading links</Button></Cluster> : null}
