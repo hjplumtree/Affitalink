@@ -126,6 +126,16 @@ try {
     ));
   }
 
+  function markedOffers(doc = "document") {
+    return tab.evaluate<string[]>(`Array.from(${doc}.querySelectorAll("tbody tr"))
+      .filter(row => Array.from(row.querySelectorAll(".sr-only")).some(label => label.textContent === "New or updated"))
+      .map(row => row.querySelector('button[aria-label^="Stage: "]')?.getAttribute("aria-label"))
+      .sort()`);
+  }
+
+  const collectionLegend = (doc = "document") =>
+    `Array.from(${doc}.querySelectorAll("main p")).find(label => label.textContent.trim() === "New / Updated")`;
+
   function selectByLabel(label: string, doc = "document") {
     return `Array.from(${doc}?.querySelectorAll("label") || []).find(label => label.firstChild?.textContent.trim() === ${JSON.stringify(label)})?.querySelector("select")`;
   }
@@ -304,9 +314,10 @@ try {
   await click("Get links", links);
   const cjOffer = "CJ offer 1";
   await waitFor("the partial collection result", () => tab.evaluate<boolean>(
-    `${links}?.body.innerText.includes("1 link collected. Collection incomplete.")`,
+    `${links}?.querySelector('[role="alert"]')?.textContent.includes("Rakuten Advertising: Network unavailable")`,
   ));
   await waitForOffers("Stage", [cjOffer], links);
+  assert.deepEqual(await markedOffers(links), [`Stage: ${cjOffer}`]);
   assert.equal(await tab.evaluate(`Boolean(${button("Export CSV", links)})`), false);
   assert.equal(await tab.evaluate(`Boolean(${links}?.querySelector('tbody input[type="checkbox"]'))`), false);
   const headers = await tab.evaluate<string[]>(`Array.from(${links}.querySelectorAll("thead th"), cell => cell.textContent.trim())`);
@@ -360,6 +371,8 @@ try {
   ));
   await click("Staged", links);
   await waitForOffers("Unstage", [cjOffer], links);
+  assert.deepEqual(await markedOffers(links), []);
+  assert.equal(await tab.evaluate(`Boolean(${collectionLegend(links)})`), false);
 
   await click("Inbox", links);
   await selectOption("Response", "changed");
@@ -484,18 +497,63 @@ try {
   assert.equal(sampleDates.length, 2);
   assert.ok(sampleDates[0] < sampleDates[1]);
   assert.equal(await tab.evaluate(`document.querySelector('[aria-label="Stage: Spring Sale"]').closest("tr").querySelectorAll("time").length`), 0);
-  await selectOption("First seen", "latest");
+  assert.deepEqual(await tab.evaluate(`Array.from(${selectByLabel("Collection period")}.options, option => option.text)`), [
+    "Since last fetch", "Today", "Since yesterday", "This week",
+  ]);
+  assert.equal(await tab.evaluate(`Boolean(document.querySelector('main input[type="date"]'))`), false);
   const firstCollection = [firstTestOffer, secondTestOffer, "Spring Sale", "15% Off City Stays", "Weekend Hotel Deals", "25% Off Designer Shoes", "Free Shipping on Orders Over $150"];
+  assert.deepEqual(await markedOffers(), firstCollection.map((offer) => `Stage: ${offer}`).sort());
+  const highlights = await tab.evaluate<{ rightOffset: number; dot: string; rows: string[][] }>(`(() => {
+    const legend = ${collectionLegend()};
+    const contents = document.createRange();
+    contents.selectNodeContents(legend);
+    return {
+      rightOffset: legend.getBoundingClientRect().right - parseFloat(getComputedStyle(legend).paddingRight)
+        - contents.getBoundingClientRect().right,
+      dot: getComputedStyle(legend.firstElementChild).backgroundColor,
+      rows: Array.from(document.querySelectorAll("tbody tr"), row => [
+        getComputedStyle(row).backgroundColor, getComputedStyle(row.lastElementChild).backgroundColor,
+      ]),
+    };
+  })()`);
+  assert.ok(Math.abs(highlights.rightOffset) <= 1, "The legend aligns to the right");
+  assert.notEqual(highlights.dot, "rgba(0, 0, 0, 0)", "The legend dot has a visible background");
+  assert.deepEqual(highlights.rows, firstCollection.map(() => [highlights.dot, highlights.dot]), "The legend dot matches each highlighted row and Action cell");
+  assert.equal(await tab.evaluate(`Array.from(document.querySelectorAll("tbody td:last-child span")).some(label => label.textContent === "New")`), false);
+  assert.equal(await tab.evaluate(`Boolean(${button("Show all saved links")}) || /links? collected\\./.test(document.body.innerText)`), false);
+  for (const [label, column] of [["Advertiser", 1], ["Start date", 4], ["End date", 5]] as const) {
+    for (const direction of ["ascending", "descending"]) {
+      await clickControl(`document.querySelector('[aria-label="Sort by ${label}"]')`, `sorting by ${label}`);
+      await waitFor(`${label} ${direction}`, () => tab.evaluate<boolean>(
+        `document.querySelector('[aria-label="Sort by ${label}"]').closest("th").getAttribute("aria-sort") === "${direction}"`,
+      ));
+      const values = await tab.evaluate<string[]>(`Array.from(document.querySelectorAll("tbody tr"), row => {
+        const cell = row.cells[${column}];
+        return cell.querySelector("time")?.dateTime ?? cell.textContent.trim();
+      })`);
+      const sorted = values.filter(Boolean).sort((a, b) => direction === "ascending" ? a.localeCompare(b) : b.localeCompare(a));
+      assert.deepEqual(values, [...sorted, ...values.filter((value) => !value)], `${label} ${direction}`);
+    }
+  }
+  await selectOption("Advertiser", "Yoox");
+  await click("Get links");
+  await waitFor("an unchanged collection to finish", () => tab.evaluate<boolean>(
+    `Boolean(${button("Get links")} && !${button("Get links")}.disabled)`,
+  ));
+  await waitForOffers("Stage", ["25% Off Designer Shoes", "Free Shipping on Orders Over $150"]);
+  assert.deepEqual(await markedOffers(), []);
+  assert.equal(await tab.evaluate(`Boolean(${collectionLegend()})`), false);
+  await selectOption("Advertiser", "");
+  await waitForOffers("Stage", firstCollection);
+  await selectOption("Collection period", "today");
   await waitForOffers("Stage", firstCollection);
   await click("Get links");
-  await waitFor("recollection leaves existing links out of the last fetch filter", () => tab.evaluate<boolean>(
-    `!${button("Get links")}?.disabled && document.body.innerText.includes("No links match these filters.")`,
+  await waitFor("the Today collection to finish", () => tab.evaluate<boolean>(
+    `Boolean(${button("Get links")} && !${button("Get links")}.disabled)`,
   ));
-  await selectOption("First seen", "today");
   await waitForOffers("Stage", firstCollection);
-  await selectOption("First seen", "custom");
-  await waitForOffers("Stage", firstCollection);
-  await selectOption("First seen", "all");
+  assert.deepEqual(await markedOffers(), firstCollection.map((offer) => `Stage: ${offer}`).sort());
+  console.log("PASS: common collection periods, row highlights and legend, retained Inbox and filters, and all three sorts");
   await openLink("/networks");
   await openLink("/networks/testnet");
   await setAdvertiser("Agoda", false);
@@ -695,6 +753,52 @@ try {
 
   assert.deepEqual(await tab.evaluate<string[]>("window.commissionErrors"), []);
   console.log("PASS: leaving during commission loading without a runtime error");
+
+  await openLink("/links");
+  await selectOption("Network", "rakuten");
+  await tab.evaluate(`(() => {
+    const fetchOriginal = window.fetch.bind(window);
+    window.fetch = (url, options) => {
+      if (String(url) !== "/api/guest/fetch/rakuten") return fetchOriginal(url, options);
+      const now = new Date().toISOString();
+      const offers = Array.from({ length: 52 }, (_, index) => {
+        const key = "rakuten:9:page-" + String(index).padStart(2, "0");
+        return { id: key, logicalKey: key, merchantId: "9", merchantName: "Sample Shop", network: "rakuten",
+          sourceOfferId: key.split(":").at(-1), title: "Paged offer " + index, couponCode: "", destinationUrl: "",
+          startsAt: new Date(Date.UTC(2026, 0, 52 - index)).toISOString(), endsAt: null, raw: {}, fetchedAt: now };
+      });
+      offers.push({
+        id: "rakuten:9:fixture-0", logicalKey: "rakuten:9:fixture-0", merchantId: "9", merchantName: "Sample Shop",
+        network: "rakuten", sourceOfferId: "fixture-0", title: "RAKUTEN offer 1", description: "20% off selected items",
+        couponCode: "SAVE20", terms: "New terms", destinationUrl: "https://example.com/", sourceUrl: "https://example.com/",
+        startsAt: "2026-12-21T12:00:00Z", endsAt: null, raw: { original: [0, false] }, fetchedAt: now,
+      });
+      return Promise.resolve(Response.json({ ok: true, offers, syncRun: {
+        id: crypto.randomUUID(), network: "rakuten", status: "success", normalizedCount: offers.length,
+        fetchedCount: offers.length, partialFailures: [], excluded: [], createdAt: now, completedAt: now,
+      } }));
+    };
+  })()`);
+  await clickControl(`document.querySelector('[aria-label="Sort by Start date"]')`, "selecting a sort before collection");
+  await click("Get links");
+  await waitFor("the first page of the large collection", () => tab.evaluate<boolean>(
+    `document.querySelector('nav[aria-label="Link pages"]')?.textContent.includes("Page 1 of 2")`,
+  ));
+  assert.equal((await markedOffers()).length, 50, "The first page contains only New links after a collection that finds changes");
+  assert.equal(await tab.evaluate(`document.querySelector("th[aria-sort]")`), null);
+  const firstStart = () => tab.evaluate<string>(`document.querySelector("tbody tr time")?.dateTime`);
+  await clickControl(`document.querySelector('[aria-label="Sort by Start date"]')`, "sorting across both pages");
+  await waitFor("the earliest start date on page one", async () => await firstStart() === "2026-01-01T00:00:00.000Z");
+  await click("Next");
+  await waitFor("the next sorted start date on page two", async () => await firstStart() === "2026-02-20T00:00:00.000Z");
+  await waitForOffers("Stage", ["Paged offer 1", "Paged offer 0", "RAKUTEN offer 1"]);
+  assert.deepEqual(await markedOffers(), ["Stage: Paged offer 0", "Stage: Paged offer 1"]);
+  assert.equal(await tab.evaluate(`(() => {
+    const swatch = ${collectionLegend()}.firstElementChild;
+    const unchanged = document.querySelector('[aria-label="Stage: RAKUTEN offer 1"]').closest("tr");
+    return getComputedStyle(unchanged).backgroundColor !== getComputedStyle(swatch).backgroundColor;
+  })()`), true);
+  console.log("PASS: sorting applies before pagination and older links remain visible without a highlight");
 
   await verifyDashboardOnboarding();
 

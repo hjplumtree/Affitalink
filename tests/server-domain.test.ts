@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createFakeSupabaseClient } from "./support/fakeSupabaseClient.ts";
 import { mockCjNetwork } from "./support/mockCjNetwork.ts";
-import { fetchNormalizedOffers, isOfferInRange, normalizeOffer, runManualSync } from "../lib/server/syncEngine.ts";
+import { fetchNormalizedOffers, normalizeOffer, runManualSync } from "../lib/server/syncEngine.ts";
 import { normalizeEbayDeal } from "../lib/server/networkAdapters/ebay.ts";
 import { createEmptyCredentials } from "../lib/networks.ts";
 import { connectAndFetchMerchants, fetchAdvertisers, saveMerchants } from "../lib/server/connectors.ts";
@@ -33,21 +33,6 @@ test("coupon identity stays stable when the title changes", () => {
 test("stored object IDs keep the full UUID", () => {
   bootstrapStore();
   assert.match(createId("sync"), /^sync_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-});
-
-test("date filtering keeps offers active during the selected range", () => {
-  bootstrapStore();
-  assert.equal(isOfferInRange({ startsAt: "2026-09-10", endsAt: "2026-09-30" }, "2026-09-20", "2026-09-25"), true);
-  assert.equal(isOfferInRange({ startsAt: "2026-10-01", endsAt: "2026-10-30" }, "2026-09-20", "2026-09-25"), false);
-  assert.equal(isOfferInRange({ startsAt: "", endsAt: "" }, "2026-09-20", "2026-09-25"), true);
-});
-
-test("date filtering includes the entire end date and handles Unix epoch dates", () => {
-  assert.equal(isOfferInRange({ startsAt: "2026-09-25T23:59:59.999Z" }, null, "2026-09-25"), true);
-  assert.equal(isOfferInRange({ startsAt: "2026-09-26T00:00:00Z" }, null, "2026-09-25"), false);
-  assert.equal(isOfferInRange({ endsAt: "1969-12-31T23:59:59Z" }, "1970-01-01", null), false);
-  assert.equal(isOfferInRange({ endsAt: "1970-01-01T00:00:00Z" }, "1970-01-02", null), false);
-  assert.equal(isOfferInRange({ startsAt: "1970-01-01T00:00:00Z" }, null, "1969-12-31"), false);
 });
 
 test("provider duplicates collapse to one coupon before saving", async () => {

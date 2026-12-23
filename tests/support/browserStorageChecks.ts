@@ -124,14 +124,15 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   passed.push("PASS: failed/empty collection preserves existing links and advertiser choices");
 
   const started = "2026-10-17T10:00:00Z";
+  const completed = "2026-10-17T10:01:00Z";
   const later = "2026-10-18T10:00:00Z";
   await workspace.saveBrowserOffers([], [
-    { ...run, id: "success-fetch", status: "success", createdAt: started },
+    { ...run, id: "success-fetch", status: "success", createdAt: started, completedAt: completed },
     { ...run, id: "later-partial-fetch", createdAt: later },
     { ...run, id: "other-network-fetch", network: "rakuten", status: "success", createdAt: later },
   ]);
-  const state = await workspace.readBrowserOffersAndSyncs(workspace.listBrowserConnectors(), "workspace");
-  assert(state.connectors[0].lastSuccessfulSyncAt === started, "Latest successful fetch uses the selected network and ignores partial results");
+  const history = await workspace.readBrowserCollectionHistory("workspace", "cj");
+  assert(history?.completedAt === completed, "Latest successful fetch uses the selected network and ignores partial results");
 
   [saved] = await workspace.listBrowserOffers();
   const unstaged = await workspace.setBrowserOfferStaged({ id: saved.id, staged: false });
@@ -163,7 +164,11 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   assert(firstSaved?.createdAt === midnightRun.completedAt, "A fetch across midnight uses its completion date as first seen");
   await workspace.saveBrowserOffers([{ ...newOffer, fetchedAt: "2026-11-01T10:00:00Z" }]);
   const savedAgain = (await workspace.listBrowserOffers()).find(({ id }) => id === newOffer.id);
-  assert(savedAgain?.createdAt === firstSaved.createdAt, "Recollection preserves the first-seen date");
+  assert(savedAgain?.createdAt === firstSaved.createdAt, "Recollection preserves the original creation date");
+  assert(savedAgain?.changedAt === midnightRun.completedAt, "Identical offers retain their observed change time");
+  await workspace.saveBrowserOffers([{ ...newOffer, terms: "Updated", fetchedAt: "2026-11-02T10:00:00Z" }]);
+  const updated = (await workspace.listBrowserOffers()).find(({ id }) => id === newOffer.id);
+  assert(updated?.changedAt === "2026-11-02T10:00:00Z", "An existing offer gets a new change time when its terms change");
   sessionStorage.setItem(EXPECTED, JSON.stringify({ offers: await workspace.listBrowserOffers(), runs: await readStoredSyncRuns() }));
   return passed.join("\n");
 }

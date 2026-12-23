@@ -130,7 +130,7 @@ function syncRunToRow(syncRun: WorkspaceRun) {
     partial_failures_json: syncRun.partialFailures || [],
     excluded_json: syncRun.excluded || [],
     requested_from: syncRun.requestedFrom || null,
-    requested_to: syncRun.requestedTo || null,
+    advertiser_ids: syncRun.advertiserIds ?? null,
     created_at: syncRun.createdAt,
     completed_at: syncRun.completedAt,
   };
@@ -196,10 +196,10 @@ async function listAdvertiserSelections(workspaceId: string, connectorId?: strin
   }
 }
 
-async function latestSuccessfulSyncAt(workspaceId: string, connectorId: string) {
+export async function latestSuccessfulCollection(workspaceId: string, connectorId: string) {
   const result = await getClient()
     .from("sync_runs")
-    .select("created_at")
+    .select("completed_at, advertiser_ids")
     .eq("workspace_id", workspaceId)
     .eq("connector_id", connectorId)
     .eq("status", "success")
@@ -207,7 +207,10 @@ async function latestSuccessfulSyncAt(workspaceId: string, connectorId: string) 
     .range(0, 0)
     .maybeSingle();
   assertNoError(result, "Could not read successful collection history");
-  return result.data?.created_at ?? null;
+  return {
+    lastSuccessfulSyncAt: result.data?.completed_at ?? null,
+    lastSuccessfulAdvertiserIds: (result.data?.advertiser_ids ?? undefined) as string[] | undefined,
+  };
 }
 
 async function listConnectors(workspaceId: string) {
@@ -223,11 +226,11 @@ async function listConnectors(workspaceId: string) {
   // Overlapping runs can save stale connector summaries. Start times in the run history stay authoritative.
   const [selections, lastSuccessfulSyncs] = await Promise.all([
     listAdvertiserSelections(workspaceId),
-    Promise.all(rows.map(({ id, status }) => status === "connected" ? latestSuccessfulSyncAt(workspaceId, id) : null)),
+    Promise.all(rows.map(({ id, status }) => status === "connected" ? latestSuccessfulCollection(workspaceId, id) : null)),
   ]);
   return rows.map((row, index) => ({
     ...mapConnectorRow(row, selections.get(row.id) ?? []),
-    lastSuccessfulSyncAt: lastSuccessfulSyncs[index],
+    ...lastSuccessfulSyncs[index],
   }));
 }
 
@@ -281,6 +284,7 @@ async function saveSyncResult({ connector, syncRun, snapshots }: { connector: St
     offers: snapshots.map(snapshotToRow),
   });
   assertNoError(result, "Could not save sync result");
+  return (result.data ?? []) as { id: string; logical_key: string; observed_changed_at: string | null }[];
 }
 
 async function setOfferStaged(workspaceId: string, input: unknown) {

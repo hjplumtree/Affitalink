@@ -14,12 +14,9 @@ export type CollectionFailure = {
 };
 
 export type CollectionExclusion = {
-  reason: "not_a_benefit" | "outside_date_range";
+  reason: "not_a_benefit";
   raw: unknown;
 };
-
-export type DateRange = { from: string | null; to: string | null };
-export type DateRangeInput = { from?: unknown; to?: unknown };
 
 type BenefitContent = {
   network: string;
@@ -53,6 +50,7 @@ export type SavedOffer = Offer & {
   lastSeenAt?: string | null;
   updatedAt?: string;
   createdAt?: string;
+  changedAt?: string | null;
 };
 
 export type SyncRun = {
@@ -64,7 +62,7 @@ export type SyncRun = {
   partialFailures: CollectionFailure[];
   excluded: CollectionExclusion[];
   requestedFrom?: string | null;
-  requestedTo?: string | null;
+  advertiserIds?: string[];
   createdAt: string;
   completedAt: string;
 };

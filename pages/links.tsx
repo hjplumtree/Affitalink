@@ -3,7 +3,7 @@ import { errorDetails } from "../lib/errorDetails";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Download, ExternalLink, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Download, ExternalLink, Search } from "lucide-react";
 import { useAuth } from "../components/AuthProvider";
 import { Cluster, PageHeader, PageShell, Panel } from "../components/primitives";
 import { Button } from "../components/ui/button";
@@ -11,7 +11,7 @@ import { Input } from "../components/ui/input";
 import { collectWorkspaceLinks, updateLinkStage, useWorkspaceLinks } from "../lib/client/linksWorkspace";
 import { buildOfferCsv } from "../lib/offerCsv.ts";
 import { localDateInput as dateInput } from "../lib/localDate.ts";
-import { discoveryDateRange, wasDiscovered } from "../lib/offerDiscovery";
+import { collectionPeriods, type CollectionPeriod } from "../lib/collectionPeriod";
 import { networkName } from "../lib/networks";
 
 const PAGE_SIZE = 50;
@@ -22,15 +22,10 @@ const CSV_FIELD_LABELS: Record<string, string> = {
   terms: "Terms", couponCode: "Code", startsAt: "Start date", endsAt: "End date",
   destinationUrl: "Link",
 };
-const DISCOVERY_PERIODS = {
-  all: "Any time",
-  today: "Today",
-  yesterday: "Since yesterday",
-  week: "This week",
-  latest: "Since last fetch",
-  custom: "Custom",
-} as const;
-type DiscoveryPeriod = keyof typeof DISCOVERY_PERIODS;
+const TABLE_COLUMNS = ["link", "merchantName", "description", "couponCode", "startsAt", "endsAt"] as const;
+type SortField = "merchantName" | "startsAt" | "endsAt";
+type OfferSort = { field: SortField; direction: "ascending" | "descending" };
+const emptyCollection = { changedIds: new Set<string>(), error: "" };
 
 function filterByNetwork<T extends { network: string }>(rows: T[], network: string) {
   return network === ALL_NETWORKS ? rows : rows.filter((row) => row.network === network);
@@ -41,15 +36,24 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
 }
 
-function findMatchingOffers(offers: SavedOffer[], advertiser: string, search: string, sortByDiscovery: boolean) {
-  const timestamp = sortByDiscovery
-    ? (offer: SavedOffer) => Date.parse(offer.createdAt ?? "")
-    : (offer: SavedOffer) => new Date(offer.updatedAt || offer.fetchedAt || 0).getTime();
+function compareOffers(left: SavedOffer, right: SavedOffer, sort: OfferSort | null, changedIds: ReadonlySet<string>) {
+  if (!sort) {
+    const byCollection = Number(changedIds.has(right.id)) - Number(changedIds.has(left.id));
+    return byCollection || new Date(right.updatedAt || right.fetchedAt || 0).getTime() - new Date(left.updatedAt || left.fetchedAt || 0).getTime();
+  }
+  const a = left[sort.field];
+  const b = right[sort.field];
+  if (!a || !b) return Number(!a) - Number(!b);
+  const order = sort.field === "merchantName" ? a.localeCompare(b) : Date.parse(a) - Date.parse(b);
+  return sort.direction === "ascending" ? order : -order;
+}
+
+function findMatchingOffers(offers: SavedOffer[], advertiser: string, search: string, sort: OfferSort | null, changedIds: ReadonlySet<string>) {
   return offers.filter((offer) => {
     if (advertiser && offer.merchantName !== advertiser) return false;
     const searchableFields = [offer.title, offer.description, offer.merchantName, offer.couponCode, offer.terms, networkName(offer.network)];
     return !search || searchableFields.join(" ").toLowerCase().includes(search);
-  }).sort((a, b) => timestamp(b) - timestamp(a));
+  }).sort((a, b) => compareOffers(a, b, sort, changedIds));
 }
 
 function downloadCsv(csv: string, filename: string) {
@@ -82,14 +86,11 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   const showStaged = router.query.view === "staged";
   const [advertiserFilter, setAdvertiserFilter] = useState("");
   const [query, setQuery] = useState("");
-  const [discoveryPeriod, setDiscoveryPeriod] = useState<DiscoveryPeriod>("all");
-  const [discoveredFrom, setDiscoveredFrom] = useState(() => dateInput());
-  const [discoveredTo, setDiscoveredTo] = useState(() => dateInput());
-  const [from, setFrom] = useState(() => dateInput());
-  const [to, setTo] = useState(() => dateInput(30));
+  const [period, setPeriod] = useState<CollectionPeriod>("latest");
+  const [sort, setSort] = useState<OfferSort | null>(null);
   const [gettingLinks, setGettingLinks] = useState(false);
   const [page, setPage] = useState(1);
-  const [collectionResult, setCollectionResult] = useState({ message: "", error: "" });
+  const [collectionResult, setCollectionResult] = useState(emptyCollection);
   const [savingStage, setSavingStage] = useState<string | null>(null);
   const [stageError, setStageError] = useState<StageError | null>(null);
   const [exportError, setExportError] = useState("");
@@ -102,20 +103,16 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
 
   async function collectLinks() {
     if (operationPending.current) return;
-    const validationError = from && to && from > to
-      ? "Start date must be before end date"
-      : activeConnectors.length ? "" : "Connect a network first";
-    if (validationError) {
-      setCollectionResult((result) => ({ ...result, error: validationError }));
-      return;
-    }
+    if (!activeConnectors.length) return;
     operationPending.current = true;
     setGettingLinks(true);
-    setCollectionResult({ message: "", error: "" });
+    setCollectionResult(emptyCollection);
     setStageError(null);
     setExportError("");
     try {
-      setCollectionResult(await collectWorkspaceLinks(getAccessToken, activeConnectors, { from, to }));
+      const result = await collectWorkspaceLinks(getAccessToken, activeConnectors, period);
+      setCollectionResult(result);
+      if (result.changedIds.size > 0) setSort(null);
       setPage(1);
       await workspace.reload();
     } finally {
@@ -149,25 +146,9 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   const advertisers = useMemo(() => Array.from(new Set(selectedOffers.map((offer) => offer.merchantName).filter(Boolean)))
     .sort((a, b) => a.localeCompare(b)), [selectedOffers]);
   const search = query.trim().toLowerCase();
-  const firstSeen = showStaged ? "all" : discoveryPeriod;
-  const discoveryDates = firstSeen === "all" || firstSeen === "latest" ? null : firstSeen === "custom"
-    ? { from: discoveredFrom, to: discoveredTo }
-    : discoveryDateRange(firstSeen);
-  const discoveryFrom = discoveryDates?.from ?? "";
-  const discoveryTo = discoveryDates?.to ?? "";
-  const discoveryDateError = firstSeen !== "custom" ? "" : !discoveryFrom || !discoveryTo
-    ? "Choose both first-seen dates."
-    : discoveryFrom > discoveryTo ? "First-seen start date must be on or before the end date." : "";
-  const missingFetchHistory = firstSeen === "latest" && !activeConnectors.some(({ lastSuccessfulSyncAt }) => lastSuccessfulSyncAt);
-  const hasResultFilters = Boolean(search || advertiserFilter || firstSeen !== "all");
-  const matchingOffers = useMemo(() => {
-    const candidates = firstSeen === "all" ? selectedOffers : selectedOffers.filter(({ createdAt, network }) => {
-      if (firstSeen !== "latest") return !discoveryDateError && wasDiscovered(createdAt, { from: discoveryFrom, to: discoveryTo });
-      const since = connectors.find((connector) => connector.network === network)?.lastSuccessfulSyncAt;
-      return Boolean(since && wasDiscovered(createdAt, { since }));
-    });
-    return findMatchingOffers(candidates, advertiserFilter, search, firstSeen !== "all");
-  }, [selectedOffers, advertiserFilter, search, firstSeen, discoveryDateError, discoveryFrom, discoveryTo, connectors]);
+  const hasResultFilters = Boolean(search || advertiserFilter);
+  const changedIds = showStaged ? emptyCollection.changedIds : collectionResult.changedIds;
+  const matchingOffers = useMemo(() => findMatchingOffers(selectedOffers, advertiserFilter, search, sort, changedIds), [selectedOffers, advertiserFilter, search, sort, changedIds]);
   const pageCount = Math.max(1, Math.ceil(matchingOffers.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
@@ -204,7 +185,11 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   function clearResultFilters() {
     setQuery("");
     setAdvertiserFilter("");
-    setDiscoveryPeriod("all");
+    resetResultsPage();
+  }
+
+  function sortBy(field: SortField) {
+    setSort((current) => ({ field, direction: current?.field === field && current.direction === "ascending" ? "descending" : "ascending" }));
     resetResultsPage();
   }
 
@@ -227,9 +212,9 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   }
 
   const networkSelect = (
-    <label className="min-w-0 space-y-2 text-sm font-medium min-[440px]:col-span-2 lg:col-span-1">
+    <label className="min-w-0 space-y-2 text-sm font-medium">
       <span>Network</span>
-      <select value={network} onChange={(event) => changeNetworkFilter(event.target.value)} disabled={workspace.loading} className={SELECT_STYLE}>
+      <select value={network} onChange={(event) => changeNetworkFilter(event.target.value)} disabled={workspace.loading || gettingLinks} className={SELECT_STYLE}>
         <option value={ALL_NETWORKS}>All networks</option>
         {connectedNetworks.map((id) => <option key={id} value={id}>{networkName(id)}</option>)}
       </select>
@@ -239,22 +224,25 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
     <PageShell>
       <PageHeader title="Links" />
       <div role="group" aria-label="Link stage" className="inline-flex gap-1 rounded-lg border border-border bg-card p-1">
-        <button type="button" aria-pressed={!showStaged} onClick={() => changeStageView(false)} className="rounded-md px-4 py-2 text-sm font-medium hover:bg-muted/60 aria-pressed:bg-accent aria-pressed:text-accent-foreground">Inbox</button>
-        <button type="button" aria-label="Staged" aria-pressed={showStaged} aria-describedby="stage-count" onClick={() => changeStageView(true)} className="flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium hover:bg-muted/60 aria-pressed:bg-accent aria-pressed:text-accent-foreground">
+        <button type="button" aria-pressed={!showStaged} disabled={gettingLinks} onClick={() => changeStageView(false)} className="rounded-md px-4 py-2 text-sm font-medium hover:bg-muted/60 aria-pressed:bg-accent aria-pressed:text-accent-foreground">Inbox</button>
+        <button type="button" aria-label="Staged" aria-pressed={showStaged} aria-describedby="stage-count" disabled={gettingLinks} onClick={() => changeStageView(true)} className="flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium hover:bg-muted/60 aria-pressed:bg-accent aria-pressed:text-accent-foreground">
           Staged
           <span id="stage-count" aria-live="polite" className="text-xs tabular-nums">{!workspace.loading && stagedCount > 0 ? stagedCount : null}</span>
         </button>
       </div>
       {!showStaged ? <Panel>
         <h2 className="text-base font-semibold">Collect links</h2>
-        <div className="mt-4 grid gap-4 min-[440px]:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_auto] lg:items-end">
+        <div className="mt-4 grid gap-4 min-[440px]:grid-cols-2 lg:grid-cols-[1.2fr_1fr_auto] lg:items-end">
           {networkSelect}
-          <label className="min-w-0 space-y-2 text-sm font-medium"><span>Active from</span><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-          <label className="min-w-0 space-y-2 text-sm font-medium"><span>Active to</span><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
+          <label className="min-w-0 space-y-2 text-sm font-medium">
+            <span>Collection period</span>
+            <select value={period} onChange={(event) => setPeriod(event.target.value as CollectionPeriod)} disabled={gettingLinks || workspace.loading} className={SELECT_STYLE}>
+              {Object.entries(collectionPeriods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
           <Button className="min-[440px]:col-span-2 lg:col-span-1" onClick={collectLinks} disabled={gettingLinks || workspace.loading || Boolean(savingStage) || !activeConnectors.length}>{gettingLinks ? "Getting links…" : "Get links"}</Button>
         </div>
         {!workspace.loading && !loadError && !activeConnectors.length ? <Link href="/networks" className="mt-4 inline-block text-sm font-medium underline underline-offset-4">Connect a network to get links</Link> : null}
-        {collectionResult.message ? <p role="status" className="mt-4 text-sm">{collectionResult.message}</p> : null}
         {collectionResult.error ? <div role="alert" className="mt-4 whitespace-pre-line rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-foreground">{collectionResult.error}</div> : null}
       </Panel> : null}
       <Panel className="p-0">
@@ -267,7 +255,7 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
               <Download className="mr-2 h-4 w-4" />Export CSV
             </Button>
           </Cluster> : null}
-          <div className={`grid gap-3 min-[440px]:grid-cols-2 ${showStaged ? "lg:grid-cols-[1fr_1.5fr_1fr]" : "lg:grid-cols-[1.5fr_1fr_1fr]"}`}>
+          <div className={`grid gap-3 min-[440px]:grid-cols-2 ${showStaged ? "lg:grid-cols-[1fr_1.5fr_1fr]" : "lg:grid-cols-[1.5fr_1fr]"}`}>
             {showStaged ? networkSelect : null}
             <label className="min-w-0 space-y-2 text-sm font-medium">
               <span>Search links</span>
@@ -283,36 +271,7 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
                 {advertisers.map((name) => <option key={name} value={name}>{name}</option>)}
               </select>
             </label>
-            {!showStaged ? (
-              <label className="min-w-0 space-y-2 text-sm font-medium min-[440px]:col-span-2 lg:col-span-1">
-                <span>First seen</span>
-                <select
-                  value={discoveryPeriod}
-                  onChange={(event) => { setDiscoveryPeriod(event.target.value as DiscoveryPeriod); resetResultsPage(); }}
-                  disabled={workspace.loading}
-                  className={SELECT_STYLE}
-                >
-                  {Object.entries(DISCOVERY_PERIODS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
-              </label>
-            ) : null}
           </div>
-          {firstSeen === "custom" ? (
-            <div className="grid gap-3 min-[440px]:grid-cols-2 lg:max-w-md">
-              <label className="min-w-0 space-y-2 text-sm font-medium">
-                <span>First seen from</span>
-                <Input type="date" value={discoveredFrom} aria-invalid={Boolean(discoveryDateError)} aria-describedby={discoveryDateError ? "first-seen-date-error" : undefined} onChange={(event) => { setDiscoveredFrom(event.target.value); resetResultsPage(); }} />
-              </label>
-              <label className="min-w-0 space-y-2 text-sm font-medium">
-                <span>First seen to</span>
-                <Input type="date" value={discoveredTo} aria-invalid={Boolean(discoveryDateError)} aria-describedby={discoveryDateError ? "first-seen-date-error" : undefined} onChange={(event) => { setDiscoveredTo(event.target.value); resetResultsPage(); }} />
-              </label>
-            </div>
-          ) : null}
-          {discoveryDateError ? <p id="first-seen-date-error" role="alert" className="text-sm text-red-700">{discoveryDateError}</p> : null}
-          {firstSeen === "latest" && !workspace.loading ? (
-            <p className="text-sm">{missingFetchHistory ? "Run Get links successfully to use this filter." : "Links first saved since each network’s last successful fetch started."}</p>
-          ) : null}
         </div>
         {showStaged && exportError ? <p role="alert" className="border-b border-border px-5 py-3 text-sm">{exportError}</p> : null}
         {!workspace.loading && loadError ? <Cluster className="border-b border-border p-5 text-sm"><p role="alert" className="whitespace-pre-line">{loadError}</p><Button variant="outline" size="sm" onClick={workspace.reload}>Retry loading links</Button></Cluster> : null}
@@ -324,7 +283,13 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
             </Cluster>
           ) : (
             <>
-              <OffersTable offers={pageOffers} showStaged={showStaged} disabled={gettingLinks || Boolean(savingStage)} savingStage={savingStage} stageError={stageError} onStage={changeStage} />
+              {pageOffers.some(({ id }) => changedIds.has(id)) ? (
+                <p className="flex items-center justify-end gap-2 px-5 py-2 text-xs font-medium">
+                  <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full border border-accent-foreground bg-accent" />
+                  New / Updated
+                </p>
+              ) : null}
+              <OffersTable offers={pageOffers} changedIds={changedIds} showStaged={showStaged} disabled={gettingLinks || Boolean(savingStage)} savingStage={savingStage} stageError={stageError} onStage={changeStage} sort={sort} onSort={sortBy} />
               {pagination}
             </>
           )}
@@ -333,13 +298,16 @@ function LinksPageContent({ auth }: { auth: ReturnType<typeof useAuth> }) {
   );
 }
 
-function OffersTable({ offers, showStaged, disabled, savingStage, stageError, onStage }: {
+function OffersTable({ offers, changedIds, showStaged, disabled, savingStage, stageError, onStage, sort, onSort }: {
   offers: SavedOffer[];
+  changedIds: ReadonlySet<string>;
   showStaged: boolean;
   disabled: boolean;
   savingStage: string | null;
   stageError: StageError | null;
   onStage: (offer: SavedOffer) => void;
+  sort: OfferSort | null;
+  onSort: (field: SortField) => void;
 }) {
   const action = showStaged ? "Unstage" : "Stage";
   const pendingAction = showStaged ? "Unstaging…" : "Staging…";
@@ -349,16 +317,31 @@ function OffersTable({ offers, showStaged, disabled, savingStage, stageError, on
       <table className="w-full min-w-[880px] text-left text-sm" aria-label={showStaged ? "Staged" : "Inbox"}>
         <thead className="bg-muted/60 text-xs">
           <tr>
-            {["Link", "Advertiser", "Description", "Code", "Start date", "End date"].map((heading) => <th key={heading} scope="col" className="px-4 py-3 font-semibold">{heading}</th>)}
+            {TABLE_COLUMNS.map((field) => {
+              const label = field === "link" ? "Link" : CSV_FIELD_LABELS[field];
+              if (field !== "merchantName" && field !== "startsAt" && field !== "endsAt") {
+                return <th key={field} scope="col" className="px-4 py-3 font-semibold">{label}</th>;
+              }
+              const direction = sort?.field === field ? sort.direction : undefined;
+              const Icon = direction === "ascending" ? ArrowUp : direction === "descending" ? ArrowDown : ArrowUpDown;
+              return (
+                <th key={field} scope="col" aria-sort={direction} className="px-4 py-3 font-semibold">
+                  <button type="button" aria-label={`Sort by ${label}`} className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-ring" onClick={() => onSort(field)}>
+                    {label}<Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </th>
+              );
+            })}
             <th scope="col" className="sticky right-0 z-10 w-28 min-w-28 border-l border-border bg-muted px-4 py-3 font-semibold">Action</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
           {offers.map((offer) => {
             const pending = savingStage === offer.id;
+            const changed = changedIds.has(offer.id);
             const offerName = offer.title || offer.couponCode || offer.merchantName;
             return (
-              <tr key={offer.id || offer.logicalKey} className="align-top hover:bg-muted/30">
+              <tr key={offer.id || offer.logicalKey} className={`align-top ${changed ? "bg-accent" : "hover:bg-muted/30"}`}>
                 <td className="w-28 px-4 py-4">
                   {offer.destinationUrl ? <OfferLinkControls url={offer.destinationUrl} name={offerName} /> : "—"}
                 </td>
@@ -367,6 +350,7 @@ function OffersTable({ offers, showStaged, disabled, savingStage, stageError, on
                   <p className="mt-1 text-xs">{networkName(offer.network)}</p>
                 </td>
                 <td className="min-w-[180px] max-w-md break-words px-4 py-4">
+                  {changed ? <span className="sr-only">New or updated</span> : null}
                   {offer.title ? <p className="font-medium">{offer.title}</p> : null}
                   {offer.description ? <p className="mt-1">{offer.description}</p> : null}
                   {offer.terms ? <details className="mt-2 text-xs"><summary className="cursor-pointer font-medium">Terms</summary><p className="mt-1 whitespace-pre-line">{offer.terms}</p></details> : null}
@@ -379,7 +363,7 @@ function OffersTable({ offers, showStaged, disabled, savingStage, stageError, on
                 <td className="w-28 whitespace-nowrap px-4 py-4 text-xs">
                   {offer.endsAt ? <time dateTime={offer.endsAt}>{formatDate(offer.endsAt)}</time> : null}
                 </td>
-                <td className="sticky right-0 z-10 w-28 min-w-28 border-l border-border bg-card px-4 py-4">
+                <td className={`sticky right-0 z-10 w-28 min-w-28 border-l border-border px-4 py-4 ${changed ? "bg-accent" : "bg-card"}`}>
                   <Button size="sm" variant="outline" className="px-3" disabled={disabled} aria-busy={pending} aria-label={`${action}: ${offerName}`} onClick={() => onStage(offer)}>
                     {pending ? pendingAction : action}
                   </Button>

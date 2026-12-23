@@ -21,7 +21,9 @@ Try the workflow with sample offers and commission rates. No account or API key 
 
 Test Network uses its own browser store. It appears alongside connected providers under **All networks** and can be filtered on its own.
 
-Use **Active from** and **Active to** to collect offers valid in that window. In Inbox, use **First seen** to review links by the date Affitalink first saved them. **Since last fetch** uses the start of each network’s most recent successful collection.
+Choose **Since last fetch**, **Today**, **Since yesterday**, or **This week** beside **Get links**. After collection, the Inbox highlights new or updated offers at the top, including older offers that changed during the period. Saved links stay in the Inbox.
+
+CJ supports a server-side update cutoff and provides update dates for calendar periods when available. Other networks use changes Affitalink observes when it fetches. Their first import establishes a baseline and can include older offers. **Since last fetch** uses each network’s latest successful collection. Calendar presets use your local time, with the week starting on Monday. Click **Advertiser**, **Start date**, or **End date** to sort the results.
 
 ## Run locally
 
@@ -45,7 +47,7 @@ Open [localhost:7777](http://localhost:7777).
 | --- | --- |
 | [pages/links.tsx](pages/links.tsx) and [lib/client/linksWorkspace.ts](lib/client/linksWorkspace.ts) | Inbox and Staged share the same connected-network and advertiser filters as the dashboard. |
 | [lib/server/connectors.ts](lib/server/connectors.ts) and [lib/server/syncEngine.ts](lib/server/syncEngine.ts) | Provider responses are normalized. Successful offers and errors are saved together when collection is incomplete. |
-| [PostgreSQL upsert](supabase/migrations/20261222020000_rename_offer_snapshots.sql) and [concurrency test](tests/integration/postgres-concurrency.test.ts) | Recollection updates offer details. Concurrent Stage and Unstage actions retain the user's selection in either write order. |
+| [PostgreSQL upsert](supabase/migrations/20261224000000_track_observed_offer_changes.sql) and [concurrency test](tests/integration/postgres-concurrency.test.ts) | Recollection tracks offer changes and preserves the user's selection in either write order. |
 | [lib/offerCsv.ts](lib/offerCsv.ts) and [browser workflow test](tests/integration/browser-workflow.ts) | The CSV uses the filtered selection and the link chosen by the connector. Connectors use the affiliate URL when available. The browser test checks the file that Chromium downloads. |
 
 Guest credentials stay in the current tab, advertiser selections stay in browser settings, and offers stay in IndexedDB. An optional Supabase workspace stores encrypted network credentials, advertiser selections, and offers across sessions.
@@ -65,6 +67,6 @@ pnpm build
 
 Guest mode and Test Network run with no environment variables. For optional account sync, copy [`.env.example`](.env.example) to `.env.local`, fill in the Supabase project URL and keys, and generate a stable `AFFITALINK_SECRET` with `openssl rand -hex 32`. Keep the server key and encryption secret out of version control. Changing the encryption secret makes previously saved network credentials unreadable.
 
-Apply the tracked [migrations](supabase/migrations/) through the Supabase CLI in your development project. If the project is already linked, run `supabase db push --dry-run` to list pending migrations, then `supabase db push`. Coordinate the [offer snapshot rename](supabase/migrations/20261222020000_rename_offer_snapshots.sql) with the app update. Account sync and staging use the renamed table and RPC argument.
+Apply the tracked [migrations](supabase/migrations/) through the Supabase CLI in your development project. If the project is already linked, run `supabase db push --dry-run` to list pending migrations, then `supabase db push`. Coordinate the [offer snapshot rename](supabase/migrations/20261222020000_rename_offer_snapshots.sql) with the app update. Apply the [collection migration](supabase/migrations/20261224000000_track_observed_offer_changes.sql) before deploying the collection update to an account-enabled environment.
 
 The CSV defaults to nine offer columns and UTC timestamps. Edit the default column order and formatting in [lib/offerCsv.ts](lib/offerCsv.ts).

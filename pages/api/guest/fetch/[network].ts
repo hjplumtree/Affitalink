@@ -11,8 +11,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse<
   const network = req.query.network as string;
   const fetchedAt = new Date().toISOString();
   try {
-    const { auth, merchantIds, from, to } = (req.body || {}) as GuestCollectionBody;
-    const result = await fetchNormalizedOffers(network, auth || {}, merchantIds || [], { from, to });
+    const { auth, merchantIds, ...window } = (req.body || {}) as GuestCollectionBody;
+    const result = await fetchNormalizedOffers(network, auth || {}, merchantIds || [], window);
     return res.status(200).json({
       ok: true,
       offers: result.offers.map((offer) => ({ ...offer, id: offer.logicalKey, fetchedAt })),
@@ -24,7 +24,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse<
       ok: false, error: { type: typed.type, message: typed.message },
       syncRun: createSyncRun(network, {
         offers: [], failures: [offerFailure(typed, "collection")],
-        excluded: [], fetchedCount: 0, range: { from: null, to: null },
+        excluded: [], fetchedCount: 0, window: { since: null },
       }, fetchedAt),
     });
   }

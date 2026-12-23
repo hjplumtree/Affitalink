@@ -1,4 +1,5 @@
 import type { BrowserConnector, Credentials, SavedOffer, StageInput, SyncRun } from "../collectionTypes.ts";
+import { offerChanged } from "../collectionPeriod.ts";
 
 type BrowserSettings = { connectors: Record<string, BrowserConnector> };
 type BrowserOfferInput = Omit<SavedOffer, "staged"> & { staged?: boolean };
@@ -131,18 +132,31 @@ async function runWorkspaceTransaction<T>(
 export async function saveBrowserOffers(offers: BrowserOfferInput[], syncRuns: SyncRun[] = [], scope: BrowserWorkspaceScope = "workspace") {
   const completedAt = new Map(syncRuns.map((run) => [run.network, run.completedAt]));
   const savedAt = new Date().toISOString();
-  await runWorkspaceTransaction<void>(scope, [OFFER_STORE, SYNC_STORE], "readwrite", (transaction, _resolve, abort) => {
+  return runWorkspaceTransaction<SavedOffer[]>(scope, [OFFER_STORE, SYNC_STORE], "readwrite", (transaction, resolve, abort) => {
+    const saved: SavedOffer[] = [];
+    resolve(saved);
     const store = transaction.objectStore(OFFER_STORE);
     offers.forEach((offer) => {
       const request = store.get(offer.id);
       request.onsuccess = () => {
         try {
           const stored: BrowserOfferInput | undefined = request.result;
-          store.put(readOfferRecord({
+          if (stored?.fetchedAt && offer.fetchedAt && stored.fetchedAt > offer.fetchedAt) {
+            return;
+          }
+          const observedAt = completedAt.get(offer.network) ?? offer.fetchedAt ?? savedAt;
+          let changedAt = stored?.changedAt;
+          if ((!stored || offerChanged(stored, offer)) && (!changedAt || Date.parse(observedAt) > Date.parse(changedAt))) {
+            changedAt = observedAt;
+          }
+          const next = readOfferRecord({
             ...offer,
-            createdAt: stored ? stored.createdAt : offer.createdAt ?? completedAt.get(offer.network) ?? offer.fetchedAt ?? savedAt,
+            createdAt: stored ? stored.createdAt : offer.createdAt ?? observedAt,
+            changedAt,
             staged: stored?.staged === true,
-          }));
+          });
+          store.put(next);
+          saved.push(next);
         } catch (error) { abort(error); }
       };
     });
@@ -150,27 +164,22 @@ export async function saveBrowserOffers(offers: BrowserOfferInput[], syncRuns: S
   });
 }
 
-export async function listBrowserOffers(scope: BrowserWorkspaceScope = "workspace") {
-  return (await readBrowserOffersAndSyncs([], scope)).offers;
+export function readBrowserCollectionHistory(scope: BrowserWorkspaceScope, network: string) {
+  return runWorkspaceTransaction<SyncRun | undefined>(scope, SYNC_STORE, "readonly", (transaction, resolve) => {
+    const history = transaction.objectStore(SYNC_STORE).index(SYNC_HISTORY_INDEX);
+    const prefix = [network, "success"];
+    const range = IDBKeyRange.bound([...prefix, ""], [...prefix, "\uffff"]);
+    const request = history.openCursor(range, "prev");
+    request.onsuccess = () => resolve(request.result?.value);
+  });
 }
 
-export function readBrowserOffersAndSyncs(connected: BrowserConnector[], scope: BrowserWorkspaceScope) {
-  return runWorkspaceTransaction<{ connectors: BrowserConnector[]; offers: SavedOffer[] }>(scope, [OFFER_STORE, SYNC_STORE], "readonly", (transaction, resolve) => {
-    const connectors = connected.map((connector) => ({ ...connector }));
-    const history = transaction.objectStore(SYNC_STORE).index(SYNC_HISTORY_INDEX);
-    for (const connector of connectors) {
-      const prefix = [connector.network, "success"];
-      const range = IDBKeyRange.bound([...prefix, ""], [...prefix, "\uffff"]);
-      const last = history.openKeyCursor(range, "prev");
-      last.onsuccess = () => {
-        const key = last.result?.key;
-        connector.lastSuccessfulSyncAt = Array.isArray(key) && typeof key[2] === "string" ? key[2] : null;
-      };
-    }
+export function listBrowserOffers(scope: BrowserWorkspaceScope = "workspace") {
+  return runWorkspaceTransaction<SavedOffer[]>(scope, OFFER_STORE, "readonly", (transaction, resolve) => {
     const request = transaction.objectStore(OFFER_STORE).getAll();
     request.onsuccess = () => {
       const rows: BrowserOfferInput[] = request.result || [];
-      resolve({ connectors, offers: rows.map(readOfferRecord) });
+      resolve(rows.map(readOfferRecord));
     };
   });
 }

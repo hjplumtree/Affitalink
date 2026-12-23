@@ -189,14 +189,25 @@ function createFakeSupabaseClient(initialState: State = {}) {
         if (connectorIndex < 0) {
           return Promise.resolve({ data: null, error: { message: "connector does not belong to this workspace" } });
         }
+        const observations = [];
+        const publishableFields = [
+          "merchant_name", "title", "description", "terms", "coupon_code",
+          "destination_url", "source_url", "starts_at", "ends_at",
+        ];
         for (const coupon of clone(args.offers || [])) {
           const couponIndex = state.offer_snapshots.findIndex((entry) =>
             entry.connector_id === coupon.connector_id && entry.logical_key === coupon.logical_key
           );
           const previous = state.offer_snapshots[couponIndex];
+          if (previous && Date.parse(String(previous.last_seen_at)) > Date.parse(String(coupon.last_seen_at))) continue;
+          const changed = !previous || publishableFields.some((field) => previous[field] !== coupon[field]);
+          const earlierChange = previous?.observed_changed_at;
+          const observed = changed && !(Date.parse(String(earlierChange)) > Date.parse(String(coupon.updated_at))) ? coupon.updated_at : earlierChange;
+          observations.push({ id: previous?.id ?? coupon.id, logical_key: coupon.logical_key, observed_changed_at: observed ?? null });
           // The real upsert leaves the user’s stage column alone.
           const saved = {
             ...previous, ...coupon,
+            id: previous?.id ?? coupon.id, observed_changed_at: observed ?? null,
             created_at: previous?.created_at || coupon.updated_at,
           };
           if (couponIndex >= 0) state.offer_snapshots[couponIndex] = saved;
@@ -212,7 +223,7 @@ function createFakeSupabaseClient(initialState: State = {}) {
           last_successful_sync_at: update.last_successful_sync_at,
           last_error_json: update.last_error_json,
         };
-        return Promise.resolve({ data: null, error: null });
+        return Promise.resolve({ data: observations, error: null });
       }
 
       return Promise.resolve({ data: null, error: { message: `Unknown RPC: ${name}` } });

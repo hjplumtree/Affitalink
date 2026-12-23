@@ -112,18 +112,22 @@ test("source dates are timezone independent and invalid dates cannot become unkn
   assert.throws(() => normalizeOffer("cj", { ...base, terms: { text: "No coercion" } }), /single text/);
 });
 
-test("bad duplicate and out-of-range records retain their source without overwriting a good result", async (t) => {
-  stubCj(t, cjPage([
+test("CJ collection uses an update cutoff and retains links regardless of promotion dates", async (t) => {
+  const xml = cjPage([
     cjOffer("same"),
     cjOffer("same", { "promotion-end-date": ["invalid"] }),
     cjOffer("expired", { "promotion-start-date": ["2025-01-01"], "promotion-end-date": ["2025-12-31"] }),
-  ]));
-  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"], { from: "2026-10-16", to: "2026-11-15" });
-  assert.equal(result.offers.length, 1);
+  ]);
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(new URL(url).searchParams.get("last-updated"), "10/15/2026");
+    return new Response(xml);
+  });
+  const result = await fetchNormalizedOffers("cj", cjAuth, ["3989874"], { since: "2026-10-16T00:00:00.000Z", day: "2026-10-16", through: "2026-10-16" });
+  assert.equal(result.offers.length, 2);
   assert.equal(result.offers[0].endsAt, "2026-10-31T18:29:00.000Z");
   assert.equal((result.failures[0].raw as { "promotion-end-date": string[] })["promotion-end-date"][0], "invalid");
-  assert.equal(result.excluded[0].reason, "outside_date_range");
-  assert.equal((result.excluded[0].raw as { "link-id": string[] })["link-id"][0], "expired");
+  assert.equal(result.offers[1].sourceOfferId, "expired");
+  assert.deepEqual(result.excluded, []);
 });
 
 test("CJ continues beyond page 20 and uses total-matched even when a page is short", async (t) => {

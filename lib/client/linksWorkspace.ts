@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import type { CollectionPayload, ConnectorListPayload, OfferListPayload, OfferPayload } from "../apiTypes";
 import type { BrowserConnector, SavedOffer, StageInput, SyncRun } from "../collectionTypes";
+import { collectionWindow, matchesCollection, sameAdvertisers, type CollectionPeriod, type CollectionWindow } from "../collectionPeriod";
 import { errorDetails } from "../errorDetails";
 import { getNetwork, networkName, TEST_NETWORK } from "../networks";
 import { authFetch } from "./authFetch";
-import { getSessionCredentials, listBrowserConnectors, readBrowserOffersAndSyncs, saveBrowserOffers, setBrowserOfferStaged } from "./browserWorkspace";
+import { getSessionCredentials, listBrowserConnectors, listBrowserOffers, readBrowserCollectionHistory, saveBrowserOffers, setBrowserOfferStaged } from "./browserWorkspace";
 
 type AccessToken = Parameters<typeof authFetch>[0];
 type BrowserScope = "workspace" | "test";
 type LinksSource = { scope: BrowserScope; getAccessToken?: AccessToken };
 type WorkspaceLinks = { connectors: BrowserConnector[]; offers: SavedOffer[] };
 type VisibleWorkspace = WorkspaceLinks & { error: string };
-type CollectionDates = { from: string; to: string };
 const emptyWorkspace: VisibleWorkspace = { connectors: [], offers: [], error: "" };
 const jsonHeaders = { "Content-Type": "application/json" };
 
@@ -33,7 +33,7 @@ async function readAccountLinks(getAccessToken: AccessToken): Promise<WorkspaceL
 
 async function readBrowserLinks(scope: BrowserScope): Promise<WorkspaceLinks> {
   const connected = listBrowserConnectors(scope).filter(({ status }) => status === "connected");
-  return connected.length ? readBrowserOffersAndSyncs(connected, scope) : emptyWorkspace;
+  return connected.length ? { connectors: connected, offers: await listBrowserOffers(scope) } : emptyWorkspace;
 }
 
 function activeLinks({ connectors, offers }: WorkspaceLinks, scope: BrowserScope): WorkspaceLinks {
@@ -98,35 +98,37 @@ export function useWorkspaceLinks(getAccessToken: AccessToken | undefined, ready
   return { data, loading: !ready || loading, reload, updateOffer };
 }
 
-async function requestCollection(source: LinksSource, connector: BrowserConnector, dates: CollectionDates) {
+async function requestCollection(source: LinksSource, network: string, merchantIds: string[], window: CollectionWindow) {
   const request = { method: "POST", headers: jsonHeaders };
-  const { network } = connector;
   if (source.getAccessToken) {
-    return authFetch(source.getAccessToken, `/api/sync/${network}`, { ...request, body: JSON.stringify(dates) });
+    return authFetch(source.getAccessToken, `/api/sync/${network}`, { ...request, body: JSON.stringify(window) });
   }
 
   const test = source.scope === "test";
   const credentials = test ? undefined : getSessionCredentials(network);
   if (!test && !credentials) throw new Error("Reconnect in Networks to get links.");
-  const merchantIds = (connector.merchants || []).filter((merchant) => merchant.selected).map((merchant) => merchant.id);
   return fetch(`/api/guest/fetch/${network}`, {
     ...request,
-    body: JSON.stringify({ auth: credentials, merchantIds, ...dates }),
+    body: JSON.stringify({ auth: credentials, merchantIds, ...window }),
   });
 }
 
-async function collectNetwork(source: LinksSource, connector: BrowserConnector, dates: CollectionDates) {
-  const response = await requestCollection(source, connector, dates);
+async function collectNetwork(source: LinksSource, network: string, merchantIds: string[], window: CollectionWindow) {
+  const response = await requestCollection(source, network, merchantIds, window);
   const payload: CollectionPayload = await response.json();
   const run = payload.syncRun;
+  let matchingIds = payload.matchingIds ?? [];
   // Persist any returned links and the outcome together, even on failure.
   if (!source.getAccessToken && run) {
-    try { await saveBrowserOffers(payload.offers || [], [run], source.scope); }
+    try {
+      const saved = await saveBrowserOffers(payload.offers || [], [run], source.scope);
+      matchingIds = saved.filter((offer) => matchesCollection(offer, window, run.completedAt)).map(({ id }) => id);
+    }
     catch { throw new Error("Could not save links. Try again."); }
   }
   if (!response.ok) throw new Error(payload.error?.message || "Could not get links.");
   if (!run || !["success", "partial_failure", "failed"].includes(run.status)) throw new Error("Could not read the collection result.");
-  return run;
+  return { run, matchingIds };
 }
 
 function collectionProblems(run: SyncRun) {
@@ -137,28 +139,27 @@ function collectionProblems(run: SyncRun) {
   return messages.join(" ") || "Could not finish collecting links.";
 }
 
-export async function collectWorkspaceLinks(getAccessToken: AccessToken | undefined, connectors: BrowserConnector[], dates: CollectionDates) {
-  let collected = 0;
-  let completed = false;
+export async function collectWorkspaceLinks(getAccessToken: AccessToken | undefined, connectors: BrowserConnector[], period: CollectionPeriod) {
+  const now = new Date();
+  const changedIds = new Set<string>();
   const problems = [];
   for (const connector of connectors) {
-    const name = networkName(connector.network);
+    const { network, merchants } = connector;
+    const name = networkName(network);
     try {
-      const run = await collectNetwork(sourceForNetwork(connector.network, getAccessToken), connector, dates);
-      collected += run.normalizedCount;
-      if (run.status === "success") completed = true;
-      else problems.push(`${name}: ${collectionProblems(run)}`);
+      const source = sourceForNetwork(network, getAccessToken);
+      const history = !source.getAccessToken && period === "latest" ? await readBrowserCollectionHistory(source.scope, network) : undefined;
+      const window = collectionWindow(period, history?.completedAt, now);
+      const merchantIds = merchants.filter(({ selected }) => selected).map(({ id }) => id);
+      if (history && network === "cj" && !sameAdvertisers(merchantIds, history.advertiserIds)) window.fullScan = true;
+      const { run, matchingIds } = await collectNetwork(source, network, merchantIds, window);
+      for (const id of matchingIds) changedIds.add(id);
+      if (run.status !== "success") problems.push(`${name}: ${collectionProblems(run)}`);
     } catch (failure) {
       problems.push(`${name}: ${errorDetails(failure).message || "Could not get links."}`);
     }
   }
-  let message = collected ? "" : "No links found for these dates.";
-  if (problems.length) {
-    message = collected || completed
-      ? `${collected} ${collected === 1 ? "link" : "links"} collected. Collection incomplete.`
-      : "Could not get links.";
-  }
-  return { message, error: problems.join("\n") };
+  return { changedIds, error: problems.join("\n") };
 }
 
 export async function updateLinkStage(getAccessToken: AccessToken | undefined, network: string, input: StageInput) {

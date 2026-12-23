@@ -46,15 +46,22 @@ function normalizeCjOffer(offer: Record<string, unknown>) {
   };
 }
 
-export async function fetchCjOffers(auth: Credentials, merchantIds: string[]) {
+export async function fetchCjOffers(auth: Credentials, merchantIds: string[], changedSince?: string) {
   const items: unknown[] = [];
   const failures: CollectionFailure[] = [];
+  const query = new URLSearchParams({ "website-id": auth.website_id, "advertiser-ids": merchantIds.join(","), "records-per-page": "100" });
+  if (changedSince) {
+    // CJ's day-only lower bound is inclusive. Overlap a day across time zones, then apply the actual window.
+    const [year, month, day] = new Date(Date.parse(changedSince) - 86_400_000).toISOString().slice(0, 10).split("-");
+    query.set("last-updated", `${month}/${day}/${year}`);
+  }
   const maximumPages = 100;
   for (let page = 1; page <= maximumPages; page += 1) {
     let xml;
     try {
+      query.set("page-number", String(page));
       xml = await requestXml(
-        `https://link-search.api.cj.com/v2/link-search?website-id=${auth.website_id}&advertiser-ids=${merchantIds.join(",")}&records-per-page=100&page-number=${page}`,
+        `https://link-search.api.cj.com/v2/link-search?${query}`,
         { Authorization: `Bearer ${auth.token}` }
       );
       const parsed = (await parseStringPromise(xml) as CjOffersXml)["cj-api"]?.links?.[0];

@@ -34,6 +34,7 @@ type WorkflowPayload = {
   merchants: Merchant[];
   commissions: AdvertiserCommission[];
   syncRun: SyncRun;
+  matchingIds: string[];
   error: { type: string; message: string };
 };
 
@@ -146,9 +147,10 @@ test("workspace flow connects, selects, collects, stages, recollects and exports
   assert.equal(reconnected.statusCode, 200);
   assert.deepEqual(reconnected.payload.connector.merchants.map(({ id, selected }) => ({ id, selected })), merchants.map(({ id, selected }) => ({ id, selected })), "reconnecting must retain each advertiser choice");
 
-  const sync = await runHandler(syncAccount, { method: "POST", query, body: { from: "2020-01-01", to: "2035-01-01" } });
+  const sync = await runHandler(syncAccount, { method: "POST", query, body: { since: null } });
   assert.equal(sync.statusCode, 200);
   assert.equal(sync.payload.syncRun.normalizedCount, 1);
+  assert.equal(sync.payload.matchingIds.length, 1);
 
   const offers = await runHandler(accountOffers, { method: "GET", query: {} });
   assert.equal(offers.statusCode, 200);
@@ -158,7 +160,7 @@ test("workspace flow connects, selects, collects, stages, recollects and exports
 
   const connectors = await runHandler(listAccountConnectors, { method: "GET", query: {} });
   assert.equal(connectors.payload.connectors[0].status, "connected");
-  assert.equal(connectors.payload.connectors[0].lastSuccessfulSyncAt, sync.payload.syncRun.createdAt);
+  assert.equal(connectors.payload.connectors[0].lastSuccessfulSyncAt, sync.payload.syncRun.completedAt);
   assert.equal("auth" in connectors.payload.connectors[0], false);
 
   const offerHandler = accountOffers;
@@ -173,8 +175,11 @@ test("workspace flow connects, selects, collects, stages, recollects and exports
   const foreignStage = await runHandler(offerHandler, { method: "PATCH", query: {}, body: { id: original.id, staged: false } });
   assert.equal(foreignStage.statusCode, 404);
   setRequestContextResolverForTests(() => ({ user: { id: "user_test" }, workspaceId: "workspace_test" }));
+  const unchanged = await runHandler(syncAccount, { method: "POST", query, body: { since: sync.payload.syncRun.completedAt } });
+  assert.equal(unchanged.statusCode, 200);
+  assert.deepEqual(unchanged.payload.matchingIds, []);
   fixture.includeInvalidOffer = true;
-  const again = await runHandler(syncAccount, { method: "POST", query, body: { from: "2020-01-01", to: "2035-01-01" } });
+  const again = await runHandler(syncAccount, { method: "POST", query, body: { since: unchanged.payload.syncRun.completedAt } });
   assert.equal(again.statusCode, 200);
   assert.equal(again.payload.syncRun.status, "partial_failure");
   const reloaded = await runHandler(offerHandler, { method: "GET", query: {} });
@@ -195,7 +200,7 @@ test("workspace flow connects, selects, collects, stages, recollects and exports
   await store.from("connectors").update({ last_successful_sync_at: null }).eq("workspace_id", "workspace_test").eq("network", query.network);
   const refreshed = await runHandler(listAccountConnectors, { method: "GET", query: {} });
   assert.equal(refreshed.payload.connectors[0].merchants.filter((merchant) => merchant.selected).length, 1);
-  assert.equal(refreshed.payload.connectors[0].lastSuccessfulSyncAt, sync.payload.syncRun.createdAt);
+  assert.equal(refreshed.payload.connectors[0].lastSuccessfulSyncAt, unchanged.payload.syncRun.completedAt);
 });
 
 test("guest partial collection returns good links and reports errors in the run without writing a workspace", async (t) => {
@@ -203,7 +208,7 @@ test("guest partial collection returns good links and reports errors in the run 
   const auth = mockCjNetwork(t);
   const response = await runHandler(fetchGuestOffers, {
     method: "POST", query: { network: "cj" }, body: {
-      auth, merchantIds: ["9"], from: "2020-01-01", to: "2035-01-01",
+      auth, merchantIds: ["9"], since: null,
     },
   });
   assert.equal(response.statusCode, 200);
@@ -318,13 +323,13 @@ test("inherited object names are rejected as unsupported networks", async () => 
   }
 });
 
-test("invalid fetch dates fail before offers are saved", async () => {
+test("invalid collection periods fail before offers are saved", async () => {
   const store = bootstrapStore();
   const response = await runHandler(syncAccount, {
-    method: "POST", query: { network: "cj" }, body: { from: "2026-02-31", to: "2026-03-10" },
+    method: "POST", query: { network: "cj" }, body: { since: "2026-02-28T00:00:00.000Z", day: "2026-02-31", through: "2026-03-10" },
   });
   assert.equal(response.statusCode, 400);
-  assert.deepEqual(response.payload.error, { type: "validation", message: "Start date is not a valid date" });
+  assert.deepEqual(response.payload.error, { type: "validation", message: "Invalid collection period" });
   assert.deepEqual(store.dump().sync_runs, []);
   const offers = await runHandler(accountOffers, { method: "GET", query: {} });
   assert.equal(offers.payload.offers.length, 0);

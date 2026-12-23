@@ -21,7 +21,7 @@ type ConnectorNetwork = keyof typeof NETWORKS | typeof TEST_NETWORK.id;
 
 type NetworkAdapter = {
   fetchAdvertisers: (auth: Credentials) => Promise<Advertiser[]>;
-  fetchOffers: (auth: Credentials, merchantIds: string[]) => Promise<OfferBatch>;
+  fetchOffers: (auth: Credentials, merchantIds: string[], changedSince?: string) => Promise<OfferBatch>;
 };
 
 const adapters: Record<keyof typeof NETWORKS, NetworkAdapter> = {
@@ -106,10 +106,10 @@ async function fetchAdvertisers(network: unknown, auth: Credentials): Promise<Ad
   return adapters[network].fetchAdvertisers(auth);
 }
 
-async function fetchOffers(network: unknown, auth: Credentials, merchantIds: string[]) {
+async function fetchOffers(network: unknown, auth: Credentials, merchantIds: string[], changedSince?: string) {
   requireFields(network, auth);
   if (network === TEST_NETWORK.id) return mapOfferBatch(getTestOffers(merchantIds), (offer) => offer);
-  return adapters[network].fetchOffers(auth, merchantIds);
+  return adapters[network].fetchOffers(auth, merchantIds, changedSince);
 }
 
 async function connectAndFetchMerchants(network: unknown, auth: Credentials, options: WorkspaceOptions) {

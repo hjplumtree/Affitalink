@@ -20,11 +20,12 @@ insert into public.connectors (id, workspace_id, network, status)
 values ('test_connector', '11111111-1111-4111-8111-111111111111', 'cj', 'connected');
 insert into public.coupon_snapshots (
   id, workspace_id, connector_id, network, logical_key, merchant_id, merchant_name,
-  title, description, terms, coupon_code, destination_url, starts_at, ends_at, raw_json
+  title, description, terms, coupon_code, destination_url, starts_at, ends_at, raw_json, last_seen_at, updated_at
 ) values (
   'old_id', '11111111-1111-4111-8111-111111111111', 'test_connector', 'cj', 'cj:9:group:42', '9', 'Shop',
   'Sale', E'한글, "offer"\nsecond line', 'Members only', 'Save-0', 'https://example.com/?a=1&b=2',
-  '2026-10-01T00:00:00Z', '2026-10-31T23:59:59Z', '{"extra":[0,false,{"$":{"lang":"ko"},"_":"정보"}]}'
+  '2026-10-01T00:00:00Z', '2026-10-31T23:59:59Z', '{"extra":[0,false,{"$":{"lang":"ko"},"_":"정보"}]}',
+  null, '2026-10-16T09:00:00Z'
 );
 \ir ../supabase/migrations/20261016000000_preserve_offer_records.sql
 \ir ../supabase/migrations/20261016010000_save_offer_checks.sql
@@ -32,6 +33,7 @@ insert into public.coupon_snapshots (
 update public.coupon_snapshots set checked = true, checked_at = '2026-10-16T09:00:00Z' where id = 'old_id';
 \ir ../supabase/migrations/20261222010000_retire_offer_checks.sql
 \ir ../supabase/migrations/20261222020000_rename_offer_snapshots.sql
+\ir ../supabase/migrations/20261224000000_track_observed_offer_changes.sql
 
 do $$
 declare
@@ -44,6 +46,7 @@ declare
   field text;
   run_number integer := 0;
   before_runs integer;
+  observations jsonb;
 begin
   select * into original from public.offer_snapshots where id = 'old_id';
   assert original.source_offer_id = 'group:42', 'migration must preserve colon-containing IDs';
@@ -75,6 +78,8 @@ begin
   perform public.save_sync_result(connector_update => connector, sync_run => run, offers => jsonb_build_array(offer));
   select * into saved from public.offer_snapshots where id = 'old_id';
   assert saved.staged, 'recollection must retain the selection';
+  assert original.last_seen_at is null and saved.last_seen_at = '2026-10-16T10:00:00Z'::timestamptz, 'legacy rows with no prior scan remain writable';
+  assert saved.observed_changed_at is null, 'legacy rows and raw-only refreshes do not gain a change date';
   assert saved.id = original.id and saved.created_at = original.created_at, 'identity and creation time must survive';
   assert saved.description = original.description and saved.raw_json = offer -> 'raw_json', 'text and full raw round trip';
   assert (select count(*) from public.offer_snapshots) = 1, 'no duplicate row';
@@ -87,6 +92,7 @@ begin
     perform public.save_sync_result(connector, run || jsonb_build_object('id', 'changed_' || run_number), jsonb_build_array(changed));
     select * into saved from public.offer_snapshots where id = 'old_id';
     assert saved.staged, 'changed details must preserve the selection: ' || field;
+    assert saved.observed_changed_at = '2026-10-16T10:00:00Z'::timestamptz, 'material fields advance the observation';
     assert saved.checked and saved.checked_at = original.checked_at, 'recollection preserves historical checks: ' || field;
     assert to_jsonb(saved) -> field = changed -> field
       or (field in ('starts_at', 'ends_at') and (to_jsonb(saved) ->> field)::timestamptz = (changed ->> field)::timestamptz),
@@ -120,6 +126,12 @@ begin
     offer || '{"id":"new_link","logical_key":"cj:9:new_link","staged":true}'
   ));
   select * into saved from public.offer_snapshots where id = 'new_link';
+  assert saved.observed_changed_at = '2026-10-16T10:00:00Z'::timestamptz, 'new links get an observation';
+  observations := public.save_sync_result(connector, run || '{"id":"stale_collection"}', jsonb_build_array(
+    offer || '{"last_seen_at":"2026-10-16T09:30:00Z","title":"stale result"}'
+  ));
+  assert observations = '[]'::jsonb, 'an older concurrent collection does not return overwritten rows';
+  assert (select title from public.offer_snapshots where id = 'old_id') = original.title, 'newer details survive an older fetch';
   assert not saved.staged and not saved.checked and saved.checked_at is null, 'new links start with default selections';
   raise notice 'PASS: historical checks, stage retention, source identity, raw/outcomes, no duplicates, rollback, workspace isolation, RPC retirement and permissions';
 end;
