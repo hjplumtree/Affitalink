@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
       - name: Install pinned pnpm and dependencies
@@ -32,16 +32,19 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - name: Verify regular and Test Network workflows in Chromium
+      - name: Verify storage and link workflows in Chromium
         env:
           BROWSER_TEST_PORT: '7777'
         run: |
           fixture=pages/__links-check.tsx
+          storage_fixture=pages/__storage-check.tsx
           test ! -e "$fixture"
+          test ! -e "$storage_fixture"
           printf '%s\n' 'export { default } from "../tests/support/LinksWorkflowCheckPage";' > "$fixture"
+          printf '%s\n' 'export { default } from "../tests/support/StorageCheckPage";' > "$storage_fixture"
           node node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port "$BROWSER_TEST_PORT" > "$RUNNER_TEMP/affitalink-next.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true; rm -f "$fixture"' EXIT
+          trap 'kill "$server" 2>/dev/null || true; rm -f "$fixture" "$storage_fixture"' EXIT
           if ! node tests/integration/browser-workflow.ts; then
             cat "$RUNNER_TEMP/affitalink-next.log"
             exit 1
@@ -72,7 +75,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
       - name: Apply migrations and verify storage

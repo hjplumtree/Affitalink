@@ -9,7 +9,7 @@ import { buildOfferCsv } from "../../lib/offerCsv.ts";
 // browserWorkspace module; never run this on an origin containing user data.
 const MARKER = "affitalink.storage-test";
 const EXPECTED = "affitalink.storage-test.expected";
-const coupon = {
+const offer = {
   id: "cj:9:source:42", logicalKey: "cj:9:source:42", network: "cj",
   sourceOfferId: "source:42", merchantId: "9", merchantName: "테스트 Shop", title: "Sale",
   description: '한글, "offer"\nsecond line', terms: "Members only", couponCode: "Save-0",
@@ -67,33 +67,38 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   assert(!localStorage.getItem("affitalink.browser.workspace.v1"), "Existing settings: do not overwrite");
   localStorage.setItem(MARKER, "owned");
   const passed = [];
-  const { sourceOfferId: _sourceOfferId, ...legacy } = coupon;
+  const { sourceOfferId: _sourceOfferId, ...legacy } = offer;
   await writeRows([legacy], 1);
   let [saved] = await workspace.listBrowserOffers();
   assert(saved.sourceOfferId === "source:42" && !saved.staged, "Legacy defaults / identity");
-  assert(JSON.stringify(saved.raw) === JSON.stringify(coupon.raw), "Legacy raw preservation");
-  passed.push("PASS: IndexedDB v1 → v2, existing row and source ID preserved");
+  assert(JSON.stringify(saved.raw) === JSON.stringify(offer.raw), "Legacy raw preservation");
+  const upgraded = await openDatabase();
+  try {
+    assert(upgraded.version === 3 && upgraded.objectStoreNames.contains("offers"), "Offer store upgrade");
+    assert(!upgraded.objectStoreNames.contains("coupons"), "Retired offer store name");
+  } finally { upgraded.close(); }
+  passed.push("PASS: IndexedDB v1 → v3, offer store renamed and existing row preserved");
 
   const merchants = [{ id: "9", name: "Selected", selected: true }, { id: "10", name: "Not selected", selected: false }];
   workspace.saveBrowserConnector("cj", { status: "connected", merchants });
-  await workspace.saveBrowserOffers([coupon], [run]);
+  await workspace.saveBrowserOffers([offer], [run]);
   [saved] = await workspace.listBrowserOffers();
-  for (const field of Object.keys(coupon) as (keyof typeof coupon)[]) assert(JSON.stringify(saved[field]) === JSON.stringify(coupon[field]), `Round trip: ${field}`);
+  for (const field of Object.keys(offer) as (keyof typeof offer)[]) assert(JSON.stringify(saved[field]) === JSON.stringify(offer[field]), `Round trip: ${field}`);
   assert(JSON.stringify(await readStoredSyncRuns()) === JSON.stringify([run]), "Outcome raw round trip");
   passed.push("PASS: all fields, nested raw, 0/false, line breaks, failure and exclusion records");
 
   await workspace.setBrowserOfferStaged({ id: saved.id, staged: true });
   for (const field of ["merchantName", "title", "description", "terms", "couponCode", "destinationUrl", "startsAt", "endsAt"] as const) {
     const value = field.endsWith("At") ? "2026-10-15T00:00:00Z" : "Changed";
-    await workspace.saveBrowserOffers([{ ...coupon, [field]: value }]);
+    await workspace.saveBrowserOffers([{ ...offer, [field]: value }]);
     [saved] = await workspace.listBrowserOffers();
     assert(saved.staged && saved[field] === value, `Recollection updates ${field} and keeps the selection`);
   }
   passed.push("PASS: changes to offer details keep the user's selection");
 
   await Promise.all([
-    workspace.saveBrowserOffers([{ ...coupon, raw: { concurrent: 1 } }]),
-    workspace.saveBrowserOffers([{ ...coupon, raw: { concurrent: 2 } }]),
+    workspace.saveBrowserOffers([{ ...offer, raw: { concurrent: 1 } }]),
+    workspace.saveBrowserOffers([{ ...offer, raw: { concurrent: 2 } }]),
   ]);
   const before = await workspace.listBrowserOffers();
   assert(before.length === 1 && before[0].staged, "Concurrent upserts");
@@ -103,12 +108,12 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   const beforeHistory = await readStoredSyncRuns();
   try {
     await workspace.saveBrowserOffers([
-      { ...coupon, title: "Must roll back" },
-      { ...coupon, id: "invalid", raw: { cannotClone: () => {} } },
+      { ...offer, title: "Must roll back" },
+      { ...offer, id: "invalid", raw: { cannotClone: () => {} } },
     ], [{ ...run, id: "must-not-save" }]);
   } catch { failed = true; }
   assert(failed, "Storage error must reject");
-  assert(JSON.stringify(await workspace.listBrowserOffers()) === JSON.stringify(before), "Coupon rollback");
+  assert(JSON.stringify(await workspace.listBrowserOffers()) === JSON.stringify(before), "Offer rollback");
   assert(JSON.stringify(await readStoredSyncRuns()) === JSON.stringify(beforeHistory), "History rollback");
   passed.push("PASS: storage failure rolls back links and history together");
 
@@ -122,7 +127,7 @@ export async function runBrowserStorageChecks(workspace: BrowserWorkspace) {
   assert(JSON.stringify(unstaged) === JSON.stringify({ ...saved, staged: false }), "Unstage only changes the selection");
   await Promise.all([
     workspace.setBrowserOfferStaged({ id: saved.id, staged: true }),
-    workspace.saveBrowserOffers([{ ...coupon, terms: "Changed after load", raw: { metadata: "only" } }]),
+    workspace.saveBrowserOffers([{ ...offer, terms: "Changed after load", raw: { metadata: "only" } }]),
   ]);
   [saved] = await workspace.listBrowserOffers();
   assert(saved.staged && saved.terms === "Changed after load", "Concurrent recollection and stage must both persist");

@@ -2,7 +2,8 @@ import type { ApiResult, ConnectorAuthBody } from "../../../../../lib/apiTypes.t
 import type { Merchant } from "../../../../../lib/collectionTypes.ts";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { errorDetails } from "../../../../../lib/errorDetails.ts";
-import { ConnectorError, fetchAdvertisers } from "../../../../../lib/server/connectors.ts";
+import { ConnectorError } from "../../../../../lib/server/connectorError.ts";
+import { fetchAdvertisers } from "../../../../../lib/server/connectors.ts";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse<ApiResult<{ merchants: Merchant[] }>>) {
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: { message: "Method not allowed" } });

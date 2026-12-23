@@ -9,7 +9,7 @@ import type { NextApiHandler, NextApiRequest, NextApiResponse } from "next";
 import type { AdvertiserCommission, BrowserConnector, Merchant, Offer, SavedOffer, SyncRun } from "../lib/collectionTypes.ts";
 import type { StoreClient } from "../lib/server/supabaseStore.ts";
 import { setRequestContextResolverForTests } from "../lib/server/requestAuth.ts";
-import { setSupabaseClientForTests } from "../lib/server/dataStore.ts";
+import { setSupabaseClientForTests } from "../lib/server/supabaseStore.ts";
 import testGuestConnector from "../pages/api/guest/connectors/[network]/test.ts";
 import fetchGuestOffers from "../pages/api/guest/fetch/[network].ts";
 import accountOffers from "../pages/api/offers/index.ts";
@@ -30,8 +30,7 @@ type WorkflowPayload = {
   connector: BrowserConnector;
   connectors: BrowserConnector[];
   offer: SavedOffer;
-  offers: SavedOffer[];
-  coupons: Offer[];
+  offers: (Offer & { staged?: boolean })[];
   merchants: Merchant[];
   commissions: AdvertiserCommission[];
   syncRun: SyncRun;
@@ -200,15 +199,15 @@ test("guest partial collection returns good links and reports errors in the run 
     },
   });
   assert.equal(response.statusCode, 200);
-  assert.equal(response.payload.coupons.length, 1);
-  assert.match(response.payload.coupons[0].id, /^cj:/);
+  assert.equal(response.payload.offers.length, 1);
+  assert.match(response.payload.offers[0].id, /^cj:/);
   assert.equal(response.payload.syncRun.status, "partial_failure");
   assert.equal(response.payload.syncRun.fetchedCount, 2);
   assert.equal(response.payload.syncRun.partialFailures.length, 1);
   assert.equal(response.payload.syncRun.partialFailures[0].stage, "conversion");
   assert.equal("failures" in response.payload, false);
   assert.deepEqual(store.dump().sync_runs, []);
-  assert.deepEqual(store.dump().coupon_snapshots, []);
+  assert.deepEqual(store.dump().offer_snapshots, []);
 });
 
 test("connector list batches advertiser pages while keeping networks and workspaces separate", async (t) => {
@@ -267,14 +266,14 @@ test("Test Network connects and collects selected fixtures without credentials o
   });
   assert.equal(collection.statusCode, 200);
   assert.equal(collection.payload.syncRun.status, "success");
-  assert.deepEqual(collection.payload.coupons.map((offer) => [offer.network, offer.merchantName]), [["testnet", "24S"]]);
-  assert.equal(new URL(collection.payload.coupons[0].destinationUrl).hostname, "example.com");
+  assert.deepEqual(collection.payload.offers.map((offer) => [offer.network, offer.merchantName]), [["testnet", "24S"]]);
+  assert.equal(new URL(collection.payload.offers[0].destinationUrl).hostname, "example.com");
 
   const allOffers = await runHandler(fetchGuestOffers, {
     method: "POST", query, body: { merchantIds: connection.payload.merchants.map(({ id }) => id) },
   });
-  assert.equal(allOffers.payload.coupons.length, 7);
-  const dates = allOffers.payload.coupons.find(({ title }) => title === "15% Off City Stays");
+  assert.equal(allOffers.payload.offers.length, 7);
+  const dates = allOffers.payload.offers.find(({ title }) => title === "15% Off City Stays");
   assert.ok(dates?.startsAt && dates.endsAt && dates.startsAt < dates.endsAt);
 
   const account = await runHandler(testAccountConnector, { method: "POST", query, body: {} });
@@ -311,7 +310,7 @@ test("inherited object names are rejected as unsupported networks", async () => 
   }
 });
 
-test("invalid fetch dates fail before coupons are saved", async () => {
+test("invalid fetch dates fail before offers are saved", async () => {
   const store = bootstrapStore();
   const response = await runHandler(syncAccount, {
     method: "POST", query: { network: "cj" }, body: { from: "2026-02-31", to: "2026-03-10" },
@@ -370,5 +369,5 @@ test("a failed stage write does not report success or update the offer", async (
   t.mock.method(store, "from", () => { throw new Error("DB unavailable"); });
   const response = await runHandler(accountOffers, { method: "PATCH", query: {}, body: { id: offer.id, staged: true } });
   assert.equal(response.statusCode, 500);
-  assert.notEqual(store.dump().coupon_snapshots.find((row) => row.id === offer.id)?.staged, true);
+  assert.notEqual(store.dump().offer_snapshots.find((row) => row.id === offer.id)?.staged, true);
 });

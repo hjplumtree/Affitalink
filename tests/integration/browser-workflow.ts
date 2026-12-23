@@ -104,9 +104,6 @@ try {
   const tab = await connectToPage(endpoint);
   page = tab;
   await tab.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, eventsEnabled: true });
-  const navigation = await tab.send<{ errorText?: string }>("Page.navigate", { url: fixtureUrl });
-  assert.equal(navigation.errorText, undefined);
-
   const frame = `document.querySelector('iframe[title="Links under test"]')`;
   const links = `${frame}?.contentDocument`;
   const button = (label: string, doc = "document") =>
@@ -174,6 +171,14 @@ try {
     ));
   }
 
+  async function waitForStorageResult(message: string) {
+    return waitFor(message, async () => {
+      const result = await tab.evaluate<string>(`document.querySelector('pre[role="status"]')?.textContent`);
+      if (result?.startsWith("FAIL:")) throw new Error(result);
+      return result?.includes(message) ? result : undefined;
+    });
+  }
+
   async function waitForDashboard(networks: number, advertisers: number, inbox: number, staged: number) {
     await waitForHeading("Dashboard");
     const summary = `${networks} connected ${networks === 1 ? "network" : "networks"} · ${advertisers} selected ${advertisers === 1 ? "advertiser" : "advertisers"}`.replaceAll(" ", "");
@@ -215,7 +220,79 @@ try {
     await waitFor("the network to disconnect", () => tab.evaluate<boolean>(`Boolean(${button("Connect")})`));
   }
 
-  await openLink("/");
+  async function verifyBrowserStorage() {
+    const storageUrl = new URL("/__storage-check", fixtureUrl).href;
+    const navigation = await tab.send<{ errorText?: string }>("Page.navigate", { url: storageUrl });
+    assert.equal(navigation.errorText, undefined);
+    await click("Run storage checks");
+    const storageResult = await waitForStorageResult("CSV exports offer fields");
+    assert.match(storageResult, /IndexedDB v1 → v3/);
+    assert.match(storageResult, /storage failure rolls back links and history together/);
+    await tab.evaluate("window.affitalinkBeforeReload = true");
+    await tab.send("Page.reload");
+    await waitFor("the fresh storage document", () => tab.evaluate<boolean>(
+      `window.affitalinkBeforeReload !== true && Boolean(${button("Check after reload")})`,
+    ));
+    await click("Check after reload");
+    await waitForStorageResult("full reload preserves fields, stage, raw data, and failure/exclusion records");
+    await click("Clean test data");
+    await waitForStorageResult("Test data removed");
+    console.log("PASS: IndexedDB upgrade, atomic rollback, reload, and cleanup");
+  }
+
+  async function verifyDashboardOnboarding() {
+    // Reset the temporary Chromium profile's fixture storage for onboarding checks.
+    const origin = new URL(fixtureUrl).origin;
+    await tab.send("Storage.clearDataForOrigin", { origin, storageTypes: "local_storage,indexeddb" });
+    const emptyWorkspace = await tab.send<{ errorText?: string }>("Page.navigate", { url: `${origin}/` });
+    assert.equal(emptyWorkspace.errorText, undefined);
+    await waitForDashboard(0, 0, 0, 0);
+    await followDashboardAction("Connect network", "/networks");
+    await openLink("/networks/testnet");
+    await click("Connect");
+    await setAdvertiser("24S", true);
+    await openLink("/");
+    await waitForDashboard(1, 5, 0, 0);
+    await clickControl(`document.querySelector('#network-summary a[href="/networks/testnet#advertisers"]')`, "the selected advertisers count");
+    await waitFor("the advertiser settings in focus", () => tab.evaluate<boolean>(`document.activeElement?.id === "advertisers" && location.hash === "#advertisers"`));
+    await openLink("/");
+    await waitForDashboard(1, 5, 0, 0);
+    await followDashboardAction("Get links", "/links");
+    await waitForHeading("Links");
+    await waitFor("the Links collection form", () => tab.evaluate<boolean>(`Boolean(${button("Get links")})`));
+    await openLink("/networks");
+    await openLink("/networks/testnet");
+    for (const name of ["24S", "Agoda", "Forever 21", "Saks Fifth Avenue", "Yoox"]) await setAdvertiser(name, false);
+    await openLink("/");
+    await waitForDashboard(1, 0, 0, 0);
+    await followDashboardAction("Choose advertisers", "/networks/testnet#advertisers");
+    await waitForHeading("Test Network");
+    console.log("PASS: dashboard empty states each show only the next action");
+  }
+
+  async function verifyGuestLogin() {
+    const mainNavigation = `document.querySelector('nav[aria-label="Main navigation"]')`;
+    await openLink("/login");
+    await waitForHeading("Your links on any device.");
+    await waitFor("the guest-only sign-in message", () => tab.evaluate<boolean>(
+      `document.body.innerText.includes("Sign-in is unavailable. You can continue without an account.")`,
+    ));
+    assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), false);
+    await clickControl(
+      `Array.from(document.querySelectorAll('main a[href="/"]')).find(link => link.textContent.trim() === "Continue without an account")`,
+      "the guest entry point",
+    );
+    await waitForDashboard(1, 0, 0, 0);
+    assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), true);
+    await openLink("/links");
+    await waitForHeading("Links");
+    assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), true);
+    console.log("PASS: login uses the public shell and guest workspace pages show the sidebar");
+  }
+
+  await verifyBrowserStorage();
+
+  await tab.send("Page.navigate", { url: new URL("/", fixtureUrl).href });
   await waitForDashboard(0, 0, 0, 0);
   await tab.send("Page.navigate", { url: fixtureUrl });
 
@@ -564,7 +641,7 @@ try {
       const now = new Date().toISOString();
       const syncRun = { id: crypto.randomUUID(), network: path.split("/").at(-1), status: "success", normalizedCount: 0,
         fetchedCount: 0, partialFailures: [], excluded: [], createdAt: now, completedAt: now };
-      return Promise.resolve(Response.json({ ok: true, coupons: [], syncRun }));
+      return Promise.resolve(Response.json({ ok: true, offers: [], syncRun }));
     };
   })()`);
   await click("Inbox");
@@ -602,48 +679,9 @@ try {
   assert.deepEqual(await tab.evaluate<string[]>("window.commissionErrors"), []);
   console.log("PASS: leaving during commission loading without a runtime error");
 
-  // Reset the temporary Chromium profile's fixture storage for onboarding checks.
-  const origin = new URL(fixtureUrl).origin;
-  await tab.send("Storage.clearDataForOrigin", { origin, storageTypes: "local_storage,indexeddb" });
-  const emptyWorkspace = await tab.send<{ errorText?: string }>("Page.navigate", { url: `${origin}/` });
-  assert.equal(emptyWorkspace.errorText, undefined);
-  await waitForDashboard(0, 0, 0, 0);
-  await followDashboardAction("Connect network", "/networks");
-  await openLink("/networks/testnet");
-  await click("Connect");
-  await setAdvertiser("24S", true);
-  await openLink("/");
-  await waitForDashboard(1, 5, 0, 0);
-  await clickControl(`document.querySelector('#network-summary a[href="/networks/testnet#advertisers"]')`, "the selected advertisers count");
-  await waitFor("the advertiser settings in focus", () => tab.evaluate<boolean>(`document.activeElement?.id === "advertisers" && location.hash === "#advertisers"`));
-  await openLink("/");
-  await waitForDashboard(1, 5, 0, 0);
-  await followDashboardAction("Get links", "/links");
-  await waitForHeading("Links");
-  await waitFor("the Links collection form", () => tab.evaluate<boolean>(`Boolean(${button("Get links")})`));
-  await openLink("/networks");
-  await openLink("/networks/testnet");
-  for (const name of ["24S", "Agoda", "Forever 21", "Saks Fifth Avenue", "Yoox"]) await setAdvertiser(name, false);
-  await openLink("/");
-  await waitForDashboard(1, 0, 0, 0);
-  await followDashboardAction("Choose advertisers", "/networks/testnet#advertisers");
-  await waitForHeading("Test Network");
-  console.log("PASS: dashboard empty states each show only the next action");
+  await verifyDashboardOnboarding();
 
-  const mainNavigation = `document.querySelector('nav[aria-label="Main navigation"]')`;
-  await openLink("/login");
-  await waitForHeading("Your links on any device.");
-  assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), false);
-  await clickControl(
-    `Array.from(document.querySelectorAll('main a[href="/"]')).find(link => link.textContent.trim() === "Continue without an account")`,
-    "the guest entry point",
-  );
-  await waitForDashboard(1, 0, 0, 0);
-  assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), true);
-  await openLink("/links");
-  await waitForHeading("Links");
-  assert.equal(await tab.evaluate(`Boolean(${mainNavigation})`), true);
-  console.log("PASS: login uses the public shell and guest workspace pages show the sidebar");
+  await verifyGuestLogin();
 } catch (error) {
   const status = await page?.evaluate<string>(
     `Array.from(document.querySelectorAll('[role="status"], [role="alert"]')).map(element => element.textContent).join("\\n")`,

@@ -2,7 +2,7 @@ import type { ConnectorListPayload } from "../../lib/apiTypes";
 import type { BrowserConnector } from "../../lib/collectionTypes";
 import { errorDetails } from "../../lib/errorDetails";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { useAuth } from "../../components/AuthProvider";
 import NetworkMark from "../../components/NetworkMark";
@@ -11,25 +11,43 @@ import { authFetch } from "../../lib/client/authFetch";
 import { getBrowserConnector, listBrowserConnectors } from "../../lib/client/browserWorkspace";
 import { NETWORKS, TEST_NETWORK } from "../../lib/networks";
 
+type NetworkConnections = {
+  connectors: BrowserConnector[];
+  testConnector: BrowserConnector | null;
+  error: string;
+};
+
+const emptyConnections: NetworkConnections = { connectors: [], testConnector: null, error: "" };
+
+async function readNetworkConnections(getAccessToken?: Parameters<typeof authFetch>[0]): Promise<NetworkConnections> {
+  let testConnector: BrowserConnector | null = null;
+  try {
+    testConnector = getBrowserConnector(TEST_NETWORK.id, "test");
+    if (!getAccessToken) return { connectors: listBrowserConnectors(), testConnector, error: "" };
+
+    const response = await authFetch(getAccessToken, "/api/connectors");
+    const payload: ConnectorListPayload = await response.json();
+    if (!response.ok) throw new Error(payload.error?.message || "Could not load networks");
+    return { connectors: payload.connectors ?? [], testConnector, error: "" };
+  } catch (error) {
+    return { connectors: [], testConnector, error: errorDetails(error).message || "Could not load networks" };
+  }
+}
+
 export default function NetworksPage() {
   const { user, loading: authLoading, getAccessToken } = useAuth();
-  const [connectors, setConnectors] = useState<BrowserConnector[]>([]);
-  const [testConnector, setTestConnector] = useState<BrowserConnector | null>(null);
-  const [error, setError] = useState("");
+  const userId = user?.id ?? null;
+  const [connections, setConnections] = useState<(NetworkConnections & { userId: string | null }) | null>(null);
+  const { connectors, testConnector, error } = connections?.userId === userId ? connections : emptyConnections;
 
-  const loadConnectors = useCallback(async () => {
+  useEffect(() => {
     if (authLoading) return;
-    try {
-      setTestConnector(getBrowserConnector(TEST_NETWORK.id, "test"));
-      if (!user) return setConnectors(listBrowserConnectors());
-      const response = await authFetch(getAccessToken, "/api/connectors");
-      const payload: ConnectorListPayload = await response.json();
-      if (!response.ok) throw new Error(payload.error?.message || "Could not load networks");
-      setConnectors(payload.connectors || []);
-    } catch (nextError) { setError(errorDetails(nextError).message || ""); }
-  }, [authLoading, getAccessToken, user]);
-
-  useEffect(() => { loadConnectors(); }, [loadConnectors]);
+    let active = true;
+    readNetworkConnections(userId ? getAccessToken : undefined).then((result) => {
+      if (active) setConnections({ ...result, userId });
+    });
+    return () => { active = false; };
+  }, [authLoading, getAccessToken, userId]);
 
   const rows = [...Object.values(NETWORKS), TEST_NETWORK].map((network) => {
     const connector = network.id === TEST_NETWORK.id ? testConnector : connectors.find((item) => item.network === network.id);

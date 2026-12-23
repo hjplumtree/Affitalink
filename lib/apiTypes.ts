@@ -15,4 +15,4 @@ export type ConnectorListPayload = ApiPayload<{ connectors?: BrowserConnector[] 
 export type ConnectorPayload = ApiPayload<{ connector: BrowserConnector; merchants?: Merchant[] }>;
 export type OfferListPayload = ApiPayload<{ offers?: SavedOffer[] }>;
 export type OfferPayload = ApiPayload<{ offer: SavedOffer }>;
-export type CollectionPayload = ApiPayload<{ coupons?: (Offer & { fetchedAt: string })[]; syncRun?: SyncRun }>;
+export type CollectionPayload = ApiPayload<{ offers?: (Offer & { fetchedAt: string })[]; syncRun?: SyncRun }>;

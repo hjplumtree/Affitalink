@@ -15,8 +15,9 @@ import {
   createId,
   listSnapshots,
   saveSyncResult,
-} from "./dataStore.ts";
-import { ConnectorError, fetchOffers, getConnector } from "./connectors.ts";
+} from "./supabaseStore.ts";
+import { ConnectorError } from "./connectorError.ts";
+import { fetchOffers, getConnector } from "./connectors.ts";
 import { offerFailure, readText } from "./offerBatch.ts";
 
 function normalizeOptionalDate(value: unknown, network: string, field: string) {

@@ -1,9 +1,8 @@
 type Row = Record<string, unknown>;
 type State = Record<string, Row[]>;
-type Filter = { type: "eq" | "neq"; column: string; value: unknown };
+type Filter = { column: string; value: unknown };
 type SelectOptions = {
   orders: { column: string; ascending: boolean }[];
-  limit: number | null;
   filters: Filter[];
   range?: [number, number];
 };
@@ -17,7 +16,7 @@ export type RpcArgs = {
   connector?: Row;
   advertisers?: Row[];
   sync_run?: Row;
-  coupons?: Row[];
+  offers?: Row[];
   connector_update?: Row;
 };
 
@@ -26,11 +25,7 @@ function clone<T>(value: T) {
 }
 
 function matchesFilters(row: Row, filters: Filter[]) {
-  return filters.every((filter) => {
-    if (filter.type === "eq") return row[filter.column] === filter.value;
-    if (filter.type === "neq") return row[filter.column] !== filter.value;
-    return true;
-  });
+  return filters.every(({ column, value }) => row[column] === value);
 }
 
 function compareValues(left: unknown, right: unknown, ascending: boolean) {
@@ -54,31 +49,20 @@ function applySelect(state: State, table: string, options: SelectOptions) {
     );
   }
 
-  if (typeof options.limit === "number") {
-    rows = rows.slice(0, options.limit);
-  }
   if (options.range) rows = rows.slice(options.range[0], options.range[1] + 1);
 
   return { data: rows, error: null };
 }
 
 function createSelectBuilder(state: State, table: string) {
-  const options: SelectOptions = { orders: [], limit: null, filters: [] };
+  const options: SelectOptions = { orders: [], filters: [] };
   return {
     eq(column: string, value: unknown) {
-      options.filters.push({ type: "eq", column, value });
-      return this;
-    },
-    neq(column: string, value: unknown) {
-      options.filters.push({ type: "neq", column, value });
+      options.filters.push({ column, value });
       return this;
     },
     order(column: string, { ascending = true } = {}) {
       options.orders.push({ column, ascending });
-      return this;
-    },
-    limit(count: number) {
-      options.limit = count;
       return this;
     },
     range(from: number, to: number) {
@@ -94,22 +78,6 @@ function createSelectBuilder(state: State, table: string) {
     },
     then(...[resolve, reject]: ThenArguments) {
       return Promise.resolve(applySelect(state, table, options)).then(resolve, reject);
-    },
-  };
-}
-
-function createDeleteBuilder(state: State, table: string) {
-  const filters: Filter[] = [];
-  return {
-    eq(column: string, value: unknown) {
-      filters.push({ type: "eq", column, value });
-      state[table] = (state[table] || []).filter((row) => !matchesFilters(row, filters));
-      return Promise.resolve({ data: null, error: null });
-    },
-    neq(column: string, value: unknown) {
-      filters.push({ type: "neq", column, value });
-      state[table] = (state[table] || []).filter((row) => !matchesFilters(row, filters));
-      return Promise.resolve({ data: null, error: null });
     },
   };
 }
@@ -131,7 +99,7 @@ function createUpdateBuilder(state: State, table: string, payload: Row) {
 
   return {
     eq(column: string, value: unknown) {
-      filters.push({ type: "eq", column, value });
+      filters.push({ column, value });
       return this;
     },
     select() {
@@ -152,34 +120,13 @@ function createUpdateBuilder(state: State, table: string, payload: Row) {
   };
 }
 
-function createInsertResult(rows: Row[]) {
-  return {
-    select() {
-      return {
-        maybeSingle() {
-          return Promise.resolve({ data: rows[0] || null, error: null });
-        },
-        then(...[resolve, reject]: ThenArguments) {
-          return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
-        },
-      };
-    },
-    maybeSingle() {
-      return Promise.resolve({ data: rows[0] || null, error: null });
-    },
-    then(...[resolve, reject]: ThenArguments) {
-      return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
-    },
-  };
-}
-
 function createFakeSupabaseClient(initialState: State = {}) {
   const state: State = {
     workspaces: clone(initialState.workspaces || []),
     connectors: clone(initialState.connectors || []),
     advertiser_selections: clone(initialState.advertiser_selections || []),
     sync_runs: clone(initialState.sync_runs || []),
-    coupon_snapshots: clone(initialState.coupon_snapshots || []),
+    offer_snapshots: clone(initialState.offer_snapshots || []),
   };
 
   return {
@@ -242,18 +189,18 @@ function createFakeSupabaseClient(initialState: State = {}) {
         if (connectorIndex < 0) {
           return Promise.resolve({ data: null, error: { message: "connector does not belong to this workspace" } });
         }
-        for (const coupon of clone(args.coupons || [])) {
-          const couponIndex = state.coupon_snapshots.findIndex((entry) =>
+        for (const coupon of clone(args.offers || [])) {
+          const couponIndex = state.offer_snapshots.findIndex((entry) =>
             entry.connector_id === coupon.connector_id && entry.logical_key === coupon.logical_key
           );
-          const previous = state.coupon_snapshots[couponIndex];
+          const previous = state.offer_snapshots[couponIndex];
           // The real upsert leaves the user’s stage column alone.
           const saved = {
             ...previous, ...coupon,
             created_at: previous?.created_at || coupon.updated_at,
           };
-          if (couponIndex >= 0) state.coupon_snapshots[couponIndex] = saved;
-          else state.coupon_snapshots.push(saved);
+          if (couponIndex >= 0) state.offer_snapshots[couponIndex] = saved;
+          else state.offer_snapshots.push(saved);
         }
         if (!state.sync_runs.some((entry) => entry.id === syncRun.id)) state.sync_runs.push(syncRun);
         const update = clone(args.connector_update!);
@@ -275,35 +222,13 @@ function createFakeSupabaseClient(initialState: State = {}) {
         select() {
           return createSelectBuilder(state, table);
         },
-        delete() {
-          return createDeleteBuilder(state, table);
-        },
         update(payload: Row) {
           return createUpdateBuilder(state, table, payload);
         },
         insert(rows: Row | Row[]) {
           const nextRows = Array.isArray(rows) ? clone(rows) : [clone(rows)];
           state[table] = (state[table] || []).concat(nextRows);
-          return createInsertResult(nextRows);
-        },
-        upsert(rows: Row | Row[], { onConflict = "id" } = {}) {
-          const nextRows = Array.isArray(rows) ? clone(rows) : [clone(rows)];
-          const currentRows = state[table] || [];
-
-          for (const row of nextRows) {
-            const conflictColumns = onConflict.split(",").map((entry) => entry.trim());
-            const index = currentRows.findIndex((existing) =>
-              conflictColumns.every((column) => existing[column] === row[column])
-            );
-            if (index >= 0) {
-              currentRows[index] = { ...currentRows[index], ...row };
-            } else {
-              currentRows.push(row);
-            }
-          }
-
-          state[table] = currentRows;
-          return createInsertResult(nextRows);
+          return Promise.resolve({ data: nextRows, error: null });
         },
       };
     },

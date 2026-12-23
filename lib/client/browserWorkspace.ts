@@ -6,7 +6,7 @@ type BrowserOfferInput = Omit<SavedOffer, "staged"> & { staged?: boolean };
 import { offerError, readOfferRecord, validateStageInput } from "../offerRecord.ts";
 
 const CREDENTIALS_KEY = "affitalink.session.credentials.v1";
-const OFFER_STORE = "coupons";
+const OFFER_STORE = "offers";
 const SYNC_STORE = "syncRuns";
 const browserWorkspaces = {
   workspace: { settingsKey: "affitalink.browser.workspace.v1", database: "affitalink" },
@@ -77,9 +77,12 @@ export function saveSessionCredentials(network: string, credentials: Credentials
 function openWorkspaceDatabase(scope: BrowserWorkspaceScope) {
   return new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === "undefined") return reject(new Error("Browser storage is unavailable"));
-    const request = indexedDB.open(browserWorkspaces[scope].database, 2);
+    const request = indexedDB.open(browserWorkspaces[scope].database, 3);
     request.onupgradeneeded = () => {
       const database = request.result;
+      if (request.transaction && database.objectStoreNames.contains("coupons")) {
+        request.transaction.objectStore("coupons").name = OFFER_STORE;
+      }
       if (!database.objectStoreNames.contains(OFFER_STORE)) {
         const store = database.createObjectStore(OFFER_STORE, { keyPath: "id" });
         store.createIndex("network", "network");

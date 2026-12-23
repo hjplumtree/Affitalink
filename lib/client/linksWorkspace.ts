@@ -122,7 +122,7 @@ async function collectNetwork(source: LinksSource, connector: BrowserConnector, 
   const run = payload.syncRun;
   // Persist any returned links and the outcome together, even on failure.
   if (!source.getAccessToken && run) {
-    try { await saveBrowserOffers(payload.coupons || [], [run], source.scope); }
+    try { await saveBrowserOffers(payload.offers || [], [run], source.scope); }
     catch { throw new Error("Could not save links. Try again."); }
   }
   if (!response.ok) throw new Error(payload.error?.message || "Could not get links.");

@@ -7,10 +7,10 @@ function requireEnv(name: string, value: string | undefined) {
   return value;
 }
 
-export function getSupabaseServerClient(legacyKey?: string) {
-  const url = requireEnv("SUPABASE_URL", process.env.SUPABASE_URL);
-  const key = requireEnv("SUPABASE_SECRET_KEY", process.env.SUPABASE_SECRET_KEY || legacyKey);
+export function getSupabaseServerClient() {
   if (!client) {
+    const url = requireEnv("SUPABASE_URL", process.env.SUPABASE_URL);
+    const key = requireEnv("SUPABASE_SECRET_KEY", process.env.SUPABASE_SECRET_KEY);
     client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   }
   return client;

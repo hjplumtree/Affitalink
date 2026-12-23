@@ -2,7 +2,7 @@ import type { ApiResult } from "../../../lib/apiTypes.ts";
 import type { DateRangeInput, SyncRun } from "../../../lib/collectionTypes.ts";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { errorDetails } from "../../../lib/errorDetails.ts";
-import { ConnectorError } from "../../../lib/server/connectors.ts";
+import { ConnectorError } from "../../../lib/server/connectorError.ts";
 import { runManualSync } from "../../../lib/server/syncEngine.ts";
 import { resolveRequestContext } from "../../../lib/server/requestAuth.ts";
 

@@ -50,7 +50,7 @@ export default function LoginPage() {
           {clientError ? <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Sign-in is unavailable. You can continue without an account.</div> : null}
           {error ? <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div> : null}
           {message ? <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{message}</div> : null}
-          <Button className="w-full" onClick={submit} disabled={loading}>{loading ? "Working…" : mode === "sign_in" ? "Sign in" : "Create account"}</Button>
+          <Button className="w-full" onClick={submit} disabled={loading || authLoading}>{loading ? "Working…" : mode === "sign_in" ? "Sign in" : "Create account"}</Button>
           <Link href="/" className="text-center text-sm font-medium text-foreground hover:text-foreground">Continue without an account</Link>
         </Stack>
       </Panel>

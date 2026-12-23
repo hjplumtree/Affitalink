@@ -3,7 +3,7 @@ import type { SavedOffer } from "../../../lib/collectionTypes.ts";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { errorDetails } from "../../../lib/errorDetails.ts";
 import { getOffers } from "../../../lib/server/syncEngine.ts";
-import { setOfferStaged } from "../../../lib/server/dataStore.ts";
+import { setOfferStaged } from "../../../lib/server/supabaseStore.ts";
 import { resolveRequestContext } from "../../../lib/server/requestAuth.ts";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse<ApiResult<{ offers: SavedOffer[] } | { offer: SavedOffer }>>) {

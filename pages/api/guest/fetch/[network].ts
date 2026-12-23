@@ -2,11 +2,11 @@ import type { ApiResult, GuestCollectionBody } from "../../../../lib/apiTypes.ts
 import type { Offer, SyncRun } from "../../../../lib/collectionTypes.ts";
 import type { NextApiRequest, NextApiResponse } from "next";
 import { errorDetails } from "../../../../lib/errorDetails.ts";
-import { ConnectorError } from "../../../../lib/server/connectors.ts";
+import { ConnectorError } from "../../../../lib/server/connectorError.ts";
 import { createSyncRun, fetchNormalizedOffers } from "../../../../lib/server/syncEngine.ts";
 import { offerFailure } from "../../../../lib/server/offerBatch.ts";
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse<ApiResult<{ coupons: (Offer & { fetchedAt: string })[]; syncRun: SyncRun }, { syncRun: SyncRun }>>) {
+export default async function handler(req: NextApiRequest, res: NextApiResponse<ApiResult<{ offers: (Offer & { fetchedAt: string })[]; syncRun: SyncRun }, { syncRun: SyncRun }>>) {
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: { message: "Method not allowed" } });
   const network = req.query.network as string;
   const fetchedAt = new Date().toISOString();
@@ -15,7 +15,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse<
     const result = await fetchNormalizedOffers(network, auth || {}, merchantIds || [], { from, to });
     return res.status(200).json({
       ok: true,
-      coupons: result.offers.map((offer) => ({ ...offer, id: offer.logicalKey, fetchedAt })),
+      offers: result.offers.map((offer) => ({ ...offer, id: offer.logicalKey, fetchedAt })),
       syncRun: createSyncRun(network, result, fetchedAt),
     });
   } catch (error) {

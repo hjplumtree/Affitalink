@@ -2,7 +2,7 @@ import Image from "next/image";
 import { BarChart3, Link2, LogIn, LogOut, Network } from "lucide-react";
 import logo from "../public/logo.svg";
 import RouterLink from "./RouterLink";
-import { useOptionalAuth } from "./AuthProvider";
+import { useAuth } from "./AuthProvider";
 
 const navigation = [
   { href: "/", label: "Dashboard", icon: BarChart3 },
@@ -11,8 +11,7 @@ const navigation = [
 ];
 
 export default function Navigator() {
-  const auth = useOptionalAuth();
-  const user = auth?.user || null;
+  const { user, signOut } = useAuth();
 
   return (
     <aside className="fixed inset-y-0 left-0 z-50 flex w-16 flex-col border-r border-white/10 bg-foreground px-2 py-4 lg:w-[232px] lg:px-4">
@@ -34,7 +33,7 @@ export default function Navigator() {
       </nav>
       <div className="mt-auto border-t border-white/10 pt-4">
         {user ? (
-          <button type="button" onClick={() => auth?.signOut()} aria-label="Sign out" title="Sign out" className="flex w-full items-center justify-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/[0.07] lg:justify-start">
+          <button type="button" onClick={signOut} aria-label="Sign out" title="Sign out" className="flex w-full items-center justify-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-white hover:bg-white/[0.07] lg:justify-start">
             <LogOut className="h-[18px] w-[18px]" />
             <span className="hidden lg:inline">Sign out</span>
           </button>

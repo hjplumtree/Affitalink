@@ -43,7 +43,7 @@ Open [localhost:7777](http://localhost:7777).
 | --- | --- |
 | [pages/links.tsx](pages/links.tsx) and [lib/client/linksWorkspace.ts](lib/client/linksWorkspace.ts) | Inbox and Staged share the same connected-network and advertiser filters as the dashboard. |
 | [lib/server/connectors.ts](lib/server/connectors.ts) and [lib/server/syncEngine.ts](lib/server/syncEngine.ts) | Provider responses are normalized. Successful offers and errors are saved together when collection is incomplete. |
-| [PostgreSQL upsert](supabase/migrations/20261222010000_retire_offer_checks.sql#L58) and [concurrency test](tests/integration/postgres-concurrency.test.ts) | Recollection updates offer details. Concurrent Stage and Unstage actions retain the user's selection in either write order. |
+| [PostgreSQL upsert](supabase/migrations/20261222020000_rename_offer_snapshots.sql) and [concurrency test](tests/integration/postgres-concurrency.test.ts) | Recollection updates offer details. Concurrent Stage and Unstage actions retain the user's selection in either write order. |
 | [lib/offerCsv.ts](lib/offerCsv.ts) and [browser workflow test](tests/integration/browser-workflow.ts) | The CSV uses the filtered selection and the link chosen by the connector. Connectors use the affiliate URL when available. The browser test checks the file that Chromium downloads. |
 
 Guest credentials stay in the current tab, advertiser selections stay in browser settings, and offers stay in IndexedDB. An optional Supabase workspace stores encrypted network credentials, advertiser selections, and offers across sessions.
@@ -57,10 +57,12 @@ pnpm test
 pnpm build
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) runs those commands, exercises the Test Network and regular workspace in Chromium, and tests migrations and concurrent writes on a disposable PostgreSQL 16 instance. See the workflow for the browser fixture and SQL runner commands.
+[GitHub Actions](.github/workflows/ci.yml) also checks IndexedDB upgrades and rollback, runs the Test Network and regular workspace flows in Chromium, and tests migrations and concurrent writes on a disposable PostgreSQL 16 instance.
 
 ## Account setup
 
 Guest mode and Test Network run with no environment variables. For optional account sync, copy [`.env.example`](.env.example) to `.env.local`, fill in the Supabase project URL and keys, and generate a stable `AFFITALINK_SECRET` with `openssl rand -hex 32`. Keep the server key and encryption secret out of version control. Changing the encryption secret makes previously saved network credentials unreadable.
 
-Apply the tracked [migrations](supabase/migrations/) through the Supabase CLI in your development project. The CSV defaults to nine offer columns and UTC timestamps. You can edit the default column order and formatting in [lib/offerCsv.ts](lib/offerCsv.ts).
+Apply the tracked [migrations](supabase/migrations/) through the Supabase CLI in your development project. If the project is already linked, run `supabase db push --dry-run` to list pending migrations, then `supabase db push`. Coordinate the [offer snapshot rename](supabase/migrations/20261222020000_rename_offer_snapshots.sql) with the app update. Account sync and staging use the renamed table and RPC argument.
+
+The CSV defaults to nine offer columns and UTC timestamps. Edit the default column order and formatting in [lib/offerCsv.ts](lib/offerCsv.ts).

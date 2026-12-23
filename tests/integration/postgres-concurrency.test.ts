@@ -68,10 +68,10 @@ function sqlString(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-const readOffer = "select to_jsonb(c) from public.coupon_snapshots c where id = 'old_id';";
+const readOffer = "select to_jsonb(c) from public.offer_snapshots c where id = 'old_id';";
 
 function stageOffer(offer: Offer, staged: boolean) {
-  return `update public.coupon_snapshots set staged = ${staged}
+  return `update public.offer_snapshots set staged = ${staged}
     where workspace_id = ${sqlString(offer.workspace_id)} and id = ${sqlString(offer.id)};`;
 }
 

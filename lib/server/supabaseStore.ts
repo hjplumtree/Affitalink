@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Merchant, SavedOffer, StoredConnector, SyncRun } from "../collectionTypes.ts";
 import { offerError, readOfferRecord, validateStageInput } from "../offerRecord.ts";
@@ -6,6 +7,10 @@ import { getSupabaseServerClient } from "./supabase.ts";
 export type StoreClient = Pick<SupabaseClient, "from" | "rpc">;
 let testClient: StoreClient | undefined;
 const PAGE_SIZE = 1000;
+
+export function createId(prefix: string) {
+  return `${prefix}_${randomUUID()}`;
+}
 
 type ConnectorRow = {
   id: string; workspace_id: string; network: string; auth_encrypted: string | null;
@@ -42,7 +47,7 @@ function parseJson<T>(value: T | string, fallback: T): T {
 }
 
 function getClient() {
-  return testClient ?? getSupabaseServerClient(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  return testClient ?? getSupabaseServerClient();
 }
 
 function setSupabaseClientForTests(nextClient?: StoreClient) {
@@ -234,12 +239,11 @@ async function replaceAdvertiserSelections(connector: StoredConnector) {
   return connector;
 }
 
-async function listSnapshots({ workspaceId, connectorId, network, status }: { workspaceId: string; connectorId?: string; network?: string; status?: string }): Promise<SavedOffer[]> {
+async function listSnapshots({ workspaceId, network, status }: { workspaceId: string; network?: string; status?: string }): Promise<SavedOffer[]> {
   const snapshots: SavedOffer[] = [];
   // Supabase caps each response; fetch every page before the UI paginates it.
   for (let offset = 0; ; offset += PAGE_SIZE) {
-    let query = getClient().from("coupon_snapshots").select("*").eq("workspace_id", workspaceId);
-    if (connectorId) query = query.eq("connector_id", connectorId);
+    let query = getClient().from("offer_snapshots").select("*").eq("workspace_id", workspaceId);
     if (network) query = query.eq("network", network);
     if (status) query = query.eq("status", status);
     const result = await query.order("id").range(offset, offset + PAGE_SIZE - 1);
@@ -253,14 +257,14 @@ async function saveSyncResult({ connector, syncRun, snapshots }: { connector: St
   const result = await getClient().rpc("save_sync_result", {
     connector_update: connectorToRow(connector),
     sync_run: syncRunToRow(syncRun),
-    coupons: snapshots.map(snapshotToRow),
+    offers: snapshots.map(snapshotToRow),
   });
   assertNoError(result, "Could not save sync result");
 }
 
 async function setOfferStaged(workspaceId: string, input: unknown) {
   validateStageInput(input);
-  const result = await getClient().from("coupon_snapshots")
+  const result = await getClient().from("offer_snapshots")
     .update({ staged: input.staged })
     .eq("workspace_id", workspaceId)
     .eq("id", input.id)

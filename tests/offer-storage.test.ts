@@ -10,7 +10,7 @@ import { mockCjNetwork } from "./support/mockCjNetwork.ts";
 import { connectAndFetchMerchants } from "../lib/server/connectors.ts";
 import { getOffers, runManualSync } from "../lib/server/syncEngine.ts";
 import type { StoreClient } from "../lib/server/supabaseStore.ts";
-import { setSupabaseClientForTests } from "../lib/server/dataStore.ts";
+import { setSupabaseClientForTests } from "../lib/server/supabaseStore.ts";
 
 function bootstrapStore(initialState = {}) {
   const store = createFakeSupabaseClient(initialState);
@@ -61,7 +61,7 @@ test("recollection updates offer details without replacing a selection and keeps
   await connectAndFetchMerchants("cj", mockCjNetwork(t), workspace);
   await runManualSync("cj", { ...workspace, fetchOffers: async () => batch([offer]) });
   const [first] = await getOffers(workspace);
-  await store.from("coupon_snapshots").update({ staged: true }).eq("id", first.id);
+  await store.from("offer_snapshots").update({ staged: true }).eq("id", first.id);
   await runManualSync("cj", { ...workspace, fetchOffers: async () => batch([{ ...offer, raw: { updated: [false, 0] } }]) });
   const [same] = await getOffers(workspace);
   assert.equal(same.staged, true);
@@ -89,7 +89,7 @@ test("storage errors propagate once without replacing a fetched run with a false
   await assert.rejects(runManualSync("cj", { ...workspace, fetchOffers: async () => batch([offer]) }), (error) => errorDetails(error).type === "storage");
   assert.equal(writes.length, 1);
   assert.equal(writes[0].sync_run?.fetched_count, 1);
-  assert.equal(store.dump().coupon_snapshots.length, 0);
+  assert.equal(store.dump().offer_snapshots.length, 0);
 });
 
 test("account reread loads beyond one Supabase page and keeps workspace boundaries", async () => {
@@ -97,7 +97,7 @@ test("account reread loads beyond one Supabase page and keeps workspace boundari
     id: String(index).padStart(5, "0"), workspace_id: "owner", network: "cj", status: "active",
     merchant_id: "9", logical_key: `cj:9:${index}`, raw_json: { index }, updated_at: "2026-10-16",
   }));
-  bootstrapStore({ coupon_snapshots: [...rows, { ...rows[0], id: "other", workspace_id: "other" }] });
+  bootstrapStore({ offer_snapshots: [...rows, { ...rows[0], id: "other", workspace_id: "other" }] });
   const saved = await getOffers({ workspaceId: "owner" });
   assert.equal(saved.length, 2001);
   assert.equal(new Set(saved.map((row) => row.id)).size, 2001);

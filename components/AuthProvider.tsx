@@ -1,14 +1,16 @@
 import type { PropsWithChildren } from "react";
-import type { Session, SupabaseClient, User } from "@supabase/supabase-js";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { getSupabaseBrowserClient } from "../lib/client/supabase";
+import type { Session, Subscription, SupabaseClient, User } from "@supabase/supabase-js";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-type AuthState = {
+type AuthSessionState = {
   supabase: SupabaseClient | null;
   session: Session | null;
-  user: User | null;
   loading: boolean;
-  clientError?: Error | null;
+  clientError: Error | null;
+};
+
+type AuthState = AuthSessionState & {
+  user: User | null;
   getAccessToken: () => Promise<string | null>;
   signOut: () => Promise<void>;
 };
@@ -18,11 +20,16 @@ const missingClientError = new Error(
   "Supabase browser client is unavailable. Check NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY."
 );
 
-const fallbackAuthValue: AuthState = {
+const initialSession: AuthSessionState = {
   supabase: null,
   session: null,
-  user: null,
   loading: true,
+  clientError: null,
+};
+
+const fallbackAuthValue: AuthState = {
+  ...initialSession,
+  user: null,
   async getAccessToken() {
     return null;
   },
@@ -30,66 +37,47 @@ const fallbackAuthValue: AuthState = {
 };
 
 export function AuthProvider({ children }: PropsWithChildren) {
-  const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [clientError, setClientError] = useState<Error | null>(null);
+  const [auth, setAuth] = useState(initialSession);
+  const { supabase, session } = auth;
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    try {
-      setSupabase(getSupabaseBrowserClient());
-      setClientError(null);
-    } catch (error) {
-      setClientError(error instanceof Error ? error : missingClientError);
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!supabase) return undefined;
-
-    let mounted = true;
-
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data.session || null);
-      setLoading(false);
-    });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (!mounted) return;
-      setSession(nextSession || null);
-      setLoading(false);
+    let active = true;
+    let subscription: Subscription | undefined;
+    import("../lib/client/supabase").then(({ getSupabaseBrowserClient }) => {
+      if (!active) return;
+      const client = getSupabaseBrowserClient();
+      // The same subscription delivers the initial session and later changes.
+      subscription = client.auth.onAuthStateChange((_event, nextSession) => {
+        if (active) setAuth({ supabase: client, session: nextSession, loading: false, clientError: null });
+      }).data.subscription;
+    }).catch((error: unknown) => {
+      if (active) setAuth({ ...initialSession, loading: false, clientError: error instanceof Error ? error : missingClientError });
     });
 
     return () => {
-      mounted = false;
-      subscription.unsubscribe();
+      active = false;
+      subscription?.unsubscribe();
     };
+  }, []);
+
+  const getAccessToken = useCallback(async () => {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
   }, [supabase]);
 
-  const value = useMemo(
+  const signOut = useCallback(async () => {
+    if (supabase) await supabase.auth.signOut();
+  }, [supabase]);
+
+  const value = useMemo<AuthState>(
     () => ({
-      supabase,
-      session,
-      user: session?.user || null,
-      loading,
-      clientError,
-      async getAccessToken() {
-        if (!supabase) return null;
-        const { data } = await supabase.auth.getSession();
-        return data.session?.access_token || null;
-      },
-      async signOut() {
-        if (!supabase) return;
-        await supabase.auth.signOut();
-      },
+      ...auth,
+      user: session?.user ?? null,
+      getAccessToken,
+      signOut,
     }),
-    [clientError, loading, session, supabase]
+    [auth, getAccessToken, session, signOut]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -98,8 +86,4 @@ export function AuthProvider({ children }: PropsWithChildren) {
 export function useAuth() {
   const value = useContext(AuthContext);
   return value || fallbackAuthValue;
-}
-
-export function useOptionalAuth() {
-  return useContext(AuthContext);
 }

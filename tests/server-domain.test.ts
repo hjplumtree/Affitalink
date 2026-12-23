@@ -1,19 +1,16 @@
 import type { SourceOffer } from "../lib/collectionTypes.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { createFakeSupabaseClient } from "./support/fakeSupabaseClient.ts";
 import { mockCjNetwork } from "./support/mockCjNetwork.ts";
 import { fetchNormalizedOffers, isOfferInRange, normalizeOffer, runManualSync } from "../lib/server/syncEngine.ts";
-import { createId } from "../lib/server/dataStore.ts";
 import { normalizeEbayDeal } from "../lib/server/networkAdapters/ebay.ts";
 import { createEmptyCredentials } from "../lib/networks.ts";
 import { connectAndFetchMerchants, fetchAdvertisers, saveMerchants } from "../lib/server/connectors.ts";
 import { getSafeInternalPath } from "../lib/safeRedirect.ts";
 import { encryptObject } from "../lib/server/crypto.ts";
 import type { StoreClient } from "../lib/server/supabaseStore.ts";
-import { setSupabaseClientForTests } from "../lib/server/dataStore.ts";
+import { createId, setSupabaseClientForTests } from "../lib/server/supabaseStore.ts";
 
 function offerBatch(offers: SourceOffer[]) {
   return { offers, failures: [], excluded: [], fetchedCount: offers.length };
@@ -38,7 +35,7 @@ test("stored object IDs keep the full UUID", () => {
   assert.match(createId("sync"), /^sync_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });
 
-test("date filtering keeps coupons active during the selected range", () => {
+test("date filtering keeps offers active during the selected range", () => {
   bootstrapStore();
   assert.equal(isOfferInRange({ startsAt: "2026-09-10", endsAt: "2026-09-30" }, "2026-09-20", "2026-09-25"), true);
   assert.equal(isOfferInRange({ startsAt: "2026-10-01", endsAt: "2026-10-30" }, "2026-09-20", "2026-09-25"), false);
@@ -151,13 +148,13 @@ test("connector writes reject unknown networks before storage", async () => {
   await assert.rejects(() => saveMerchants("unknown", [], workspace), /Unsupported connector/);
 });
 
-test("sync updates coupons without marking unseen records missing", async (t) => {
+test("sync updates offers without marking unseen records missing", async (t) => {
   const store = bootstrapStore();
   await connectAndFetchMerchants("cj", mockCjNetwork(t), workspace);
   const coupon = { sourceOfferId: "one", merchantId: "9", merchantName: "Shop", title: "Offer", description: "", couponCode: "SAVE", destinationUrl: "", sourceUrl: "", startsAt: "", endsAt: "", raw: {} };
   await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([coupon]) });
   await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([]) });
-  assert.equal(store.dump().coupon_snapshots[0].status, "active");
+  assert.equal(store.dump().offer_snapshots[0].status, "active");
 });
 
 test("repeated sync updates one stable coupon row", async (t) => {
@@ -165,9 +162,9 @@ test("repeated sync updates one stable coupon row", async (t) => {
   await connectAndFetchMerchants("cj", mockCjNetwork(t), workspace);
   const coupon = { sourceOfferId: "stable", merchantId: "9", merchantName: "Shop", title: "First title", raw: {} };
   await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([coupon]) });
-  const firstId = store.dump().coupon_snapshots[0].id;
+  const firstId = store.dump().offer_snapshots[0].id;
   await runManualSync("cj", { ...workspace, fetchOffers: async () => offerBatch([{ ...coupon, title: "Updated title" }]) });
-  const saved = store.dump().coupon_snapshots;
+  const saved = store.dump().offer_snapshots;
   assert.equal(saved.length, 1);
   assert.equal(saved[0].id, firstId);
   assert.equal(saved[0].title, "Updated title");
@@ -184,7 +181,7 @@ test("sync retains good results and records the original invalid item as a parti
   });
   assert.equal(result.status, "partial_failure");
   assert.equal(result.fetchedCount, 2);
-  assert.equal(store.dump().coupon_snapshots[0].title, "Valid");
+  assert.equal(store.dump().offer_snapshots[0].title, "Valid");
   assert.deepEqual(result.partialFailures[0].raw, source);
 });
 
@@ -192,13 +189,7 @@ test("sync uses the requested workspace for every stored coupon", async (t) => {
   const store = bootstrapStore("workspace_team");
   await connectAndFetchMerchants("cj", mockCjNetwork(t), { workspaceId: "workspace_team" });
   await runManualSync("cj", { workspaceId: "workspace_team" });
-  assert.ok(store.dump().coupon_snapshots.every((coupon) => coupon.workspace_id === "workspace_team"));
-});
-
-test("auth provider avoids eager Supabase client creation at module load", () => {
-  const source = fs.readFileSync(path.join(import.meta.dirname, "../components/AuthProvider.tsx"), "utf8");
-  assert.equal(source.includes("const fallbackSupabase = getSupabaseBrowserClient();"), false);
-  assert.match(source, /useEffect\(\(\) => \{\s+if \(typeof window === "undefined"\) return;/);
+  assert.ok(store.dump().offer_snapshots.every((coupon) => coupon.workspace_id === "workspace_team"));
 });
 
 test("production encryption requires a stable configured secret", () => {

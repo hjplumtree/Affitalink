@@ -1,6 +1,9 @@
 import type { AdvertiserCommission, Credentials } from "../collectionTypes.ts";
 import { supportsAdvertiserCommissions } from "../networks.ts";
-import { ConnectorError, fetchRakutenToken, requestJson, requireFields } from "./connectors.ts";
+import { ConnectorError } from "./connectorError.ts";
+import { requireFields } from "./connectors.ts";
+import { requestJson } from "./networkAdapters/json.ts";
+import { fetchRakutenToken } from "./networkAdapters/rakuten.ts";
 
 const pageSize = 100;
 
